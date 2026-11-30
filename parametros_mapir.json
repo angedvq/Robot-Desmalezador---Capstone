@@ -1,0 +1,13 @@
+{
+  "umbral_nir": 63,
+  "umbral_max": 132,
+  "factor_panel_pct": 65,
+  "roi_ancho_cm": 16.0,
+  "roi_alto_cm": 10.0,
+  "min_ancho_cm": 5.6,
+  "min_alto_cm": 5.6,
+  "area_min_px": 2877,
+  "i23": 58.0,
+  "i51": 66.0,
+  "i87": 126.0
+}
