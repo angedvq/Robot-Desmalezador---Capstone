@@ -468,18 +468,6 @@ class BombaRutinaNavegacion(Node):
         self.tiempo_inicio_estado = now - self.tiempo_transcurrido_guardado
         self.tiempo_ultimo_arbol = now - self.tiempo_sin_ver_arbol_guardado
 
-    def _velocidad_con_rampa_suave(self, vel_objetivo: float, tiempo_en_estado: float) -> float:
-        """
-        Aplica una rampa suave de aceleración (0.80 s desde velocidad_correccion hasta vel_objetivo)
-        al iniciar cualquier estado de movimiento desde reposo (AVANZANDO, BARRIENDO_BRAZO, ENFRIAMIENTO).
-        Esto evita el pico de corriente de rotor bloqueado de los 4 motores DC que dispara
-        sub_voltaje = 1 (Caída de voltaje) en la STM32.
-        """
-        if vel_objetivo <= self.velocidad_correccion or tiempo_en_estado >= 0.80:
-            return vel_objetivo
-        progreso = max(0.0, min(1.0, tiempo_en_estado / 0.80))
-        return self.velocidad_correccion + progreso * (vel_objetivo - self.velocidad_correccion)
-
     def _finalizar_rutina_con_reporte(self, motivo: str):
         """
         Detiene el robot, imprime el reporte completo en consola
@@ -688,7 +676,7 @@ class BombaRutinaNavegacion(Node):
             or (self.ultimo_tfmini_ts is not None and (now - self.ultimo_tfmini_ts) <= self.tfmini_timeout)
         )
 
-        if (not lidar_ok or not tfmini_ok):
+        if (not lidar_ok or not tfmini_ok) and not detenido_en_arbol:
             if not self.en_pausa_por_watchdog:
                 self._pausar_relojes(now)
                 self.en_pausa_por_watchdog = True
