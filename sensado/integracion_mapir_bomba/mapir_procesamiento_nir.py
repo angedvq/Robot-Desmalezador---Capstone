@@ -265,6 +265,7 @@ class MapirProcesadorMalezaNIR(Node):
         self.pub_confirmado = self.create_publisher(Bool, '/rutina/maleza_detectada', 10)
         self.pub_cobertura = self.create_publisher(Float32, '/mapir/porcentaje_maleza', 10)
         self.pub_calibrado = self.create_publisher(Bool, '/mapir/calibrado', 10)
+        self.pub_iniciar = self.create_publisher(Bool, '/rutina/iniciar_avance', 10)
         self.pub_lock_exp = self.create_publisher(Bool, '/mapir/bloquear_exposicion', 10)
         self.pub_debug_img = self.create_publisher(Image, '/mapir/debug_image', 5)
         self.bridge = CvBridge()
@@ -628,7 +629,7 @@ class MapirProcesadorMalezaNIR(Node):
             )
             texto_cal = (
                 f"{info_panel}Umbral NIR: {self.umbral_nir} | "
-                f"ROI Med:{mediana_roi:.0f} P95:{p95_roi:.0f} | Enter: Guardar JSON | 'r': Re-calibrar"
+                f"ROI Med:{mediana_roi:.0f} P95:{p95_roi:.0f} | Enter: Guardar/Iniciar | 'r': Re-calibrar"
             )
             cv2.putText(vista_debug, texto_estado, (15, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color_estado, 2)
             cv2.putText(vista_debug, texto_cal, (15, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
@@ -678,13 +679,23 @@ class MapirProcesadorMalezaNIR(Node):
                     self._guardar_calibracion_json()
             elif key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')) and self.calibracion_habilitada:
                 # Enter (LF=10, CR=13, Numpad=141), Espacio (32) o 's'/'g':
-                # Guardar todos los parámetros actuales de la GUI en ~/Capstone/ros2_ws/src/sensado/parametros_mapir.json
+                # Si ya estaba calibrado con el panel QR y el usuario presiona Enter,
+                # guarda los parámetros actuales y envía la orden de iniciar el avance del robot.
+                ya_estaba_calibrado = self.calibrado
                 self.calibrado = True
                 msg_lock = Bool()
                 msg_lock.data = True
                 self.pub_lock_exp.publish(msg_lock)
                 self._publicar_estado_calibracion()
                 self._guardar_calibracion_json()
+
+                if key in (10, 13, 141) and ya_estaba_calibrado:
+                    msg_ini = Bool()
+                    msg_ini.data = True
+                    self.pub_iniciar.publish(msg_ini)
+                    self.get_logger().info(
+                        "[MAPIR GUI] Tecla ENTER presionada -> Enviando confirmación para iniciar avance del robot."
+                    )
             elif key in (ord('r'), ord('R')):
                 self.calibrado = False
                 self.calibracion_habilitada = True

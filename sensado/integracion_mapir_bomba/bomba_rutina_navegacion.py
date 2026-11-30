@@ -25,6 +25,8 @@ Soporta los 4 modos de operación posibles:
 """
 
 import math
+import sys
+import threading
 import time
 import rclpy
 from rclpy.node import Node
@@ -142,6 +144,9 @@ class BombaRutinaNavegacion(Node):
         self.calibrado_sub = self.create_subscription(
             Bool, '/mapir/calibrado', self.mapir_calibrado_callback, 10
         )
+        self.iniciar_avance_sub = self.create_subscription(
+            Bool, '/rutina/iniciar_avance', self.iniciar_avance_callback, 10
+        )
 
         # ---------------------------------------------------------------------
         # Variables de estado y temporizadores
@@ -149,17 +154,23 @@ class BombaRutinaNavegacion(Node):
         # 1° Si `usar_bomba=True`: inicia en `CAL_EXTENDIENDO_BRAZO` (calibra bomba 5s y retrae).
         # 2° Después de la bomba (o al inicio si `usar_bomba=False`), si `usar_mapir=True`:
         #    pasa a `CALIBRANDO_MAPIR` ("Esperando calibracion - apuntar panel").
-        # 3° Una vez completadas ambas calibraciones activas: pasa a `AVANZANDO`.
+        # 3° Una vez completadas las calibraciones activas: pasa a `ESPERANDO_ENTER`
+        #    y espera a que el usuario presione la tecla ENTER para iniciar `AVANZANDO`.
         # ---------------------------------------------------------------------
         if self.usar_bomba:
             self.estado_actual = 'CAL_EXTENDIENDO_BRAZO'
         elif self.usar_mapir:
             self.estado_actual = 'CALIBRANDO_MAPIR'
         else:
-            self.estado_actual = 'AVANZANDO'
+            self.estado_actual = 'ESPERANDO_ENTER'
 
         self.calibracion_bomba_completada = not self.usar_bomba
         self.mapir_calibrada = not self.usar_mapir
+        self.enter_inicio_recibido = False
+        self.esperando_enter_armado = (self.estado_actual == 'ESPERANDO_ENTER')
+
+        # Hilo lector de la tecla Enter en terminal (funciona tanto con `ros2 run` como con `ros2 launch`)
+        self._iniciar_lector_tecla_enter()
         self.arboles_procesados = 0
         self.arboles_con_maleza = 0
         self.arbol_en_mira = False
@@ -179,13 +190,6 @@ class BombaRutinaNavegacion(Node):
         self.stm32_brazo_extendido = False
         self.stm32_brazo_retraido = False
         self.brazo_retraido_confirmado = not self.usar_bomba
-        self.ts_codigo_brazo_extendido = None
-        self.ts_codigo_brazo_retraido = None
-        self.ts_orden_extender = None
-        self.rehoming_en_calibracion = False
-        self.micro_avance_end_enviado = False
-        self.stepper_sleep_end_enviado = False
-        self.stepper_sleep_home_enviado = False
 
         # Métricas acumuladas para el reporte final de la rutina
         self.inicio_rutina_ts = None
@@ -246,16 +250,11 @@ class BombaRutinaNavegacion(Node):
         codigo = int(msg.data)
         if codigo == STM32_BRAZO_EXTENDIDO:
             self.stm32_brazo_extendido = True
-            self.ts_codigo_brazo_extendido = time.monotonic()
-            self.micro_avance_end_enviado = False
-            self.stepper_sleep_end_enviado = False
             self.get_logger().info(
                 "[STM32 -> Navegación] Código 4 recibido: Brazo totalmente EXTENDIDO."
             )
         elif codigo == STM32_BRAZO_RETRAIDO:
             self.stm32_brazo_retraido = True
-            self.ts_codigo_brazo_retraido = time.monotonic()
-            self.stepper_sleep_home_enviado = False
             self.brazo_extendido = False
             self.brazo_retraido_confirmado = True
             self.get_logger().info(
@@ -288,6 +287,38 @@ class BombaRutinaNavegacion(Node):
     def mapir_calibrado_callback(self, msg: Bool):
         """Recibe confirmación de que el panel de reflectancia MAPIR ya fue calibrado."""
         self.mapir_calibrada = bool(msg.data)
+
+    def iniciar_avance_callback(self, msg: Bool):
+        """Recibe confirmación de la tecla Enter presionada en la GUI de la MAPIR."""
+        if bool(msg.data) and self.estado_actual == 'ESPERANDO_ENTER':
+            self.enter_inicio_recibido = True
+
+    def _iniciar_lector_tecla_enter(self):
+        """
+        Escucha en segundo plano la tecla Enter desde la terminal (`/dev/tty` o `sys.stdin`).
+        Solo activa `self.enter_inicio_recibido = True` cuando el nodo ya terminó de calibrar
+        la bomba y la MAPIR y se encuentra en el estado `ESPERANDO_ENTER`.
+        """
+        def _loop_enter():
+            stream = None
+            try:
+                stream = open('/dev/tty', 'r')
+            except Exception:
+                stream = sys.stdin
+
+            while rclpy.ok():
+                try:
+                    linea = stream.readline()
+                    if linea == '':
+                        time.sleep(0.2)
+                        continue
+                    if self.estado_actual == 'ESPERANDO_ENTER':
+                        self.enter_inicio_recibido = True
+                except Exception:
+                    time.sleep(0.2)
+
+        hilo = threading.Thread(target=_loop_enter, daemon=True)
+        hilo.start()
 
     def tree_callback(self, msg: PoseArray):
         """Recibe las detecciones de troncos en la ventana lateral."""
@@ -646,6 +677,7 @@ class BombaRutinaNavegacion(Node):
             'CAL_BOMBA_ACTIVA',
             'CAL_RETRAYENDO_BRAZO',
             'CALIBRANDO_MAPIR',
+            'ESPERANDO_ENTER',
             'VERIFICANDO_MALEZA',
             'EXTENDIENDO_BRAZO',
             'RETRAYENDO_BRAZO',
@@ -730,92 +762,23 @@ class BombaRutinaNavegacion(Node):
         if self.estado_actual == 'CAL_EXTENDIENDO_BRAZO':
             msg_vel.linear.x = 0.0
 
-            # Si al iniciar se detectó que el brazo ya estaba extendido (< 4.5 s en llegar a END),
-            # primero lo retraemos a HOME (código 3) para que la STM32 reinicie screw_step en INTR_HOME()
-            # y luego lo volvemos a extender el recorrido completo (> 390 mm).
-            if self.rehoming_en_calibracion:
-                if not self.orden_retraer_enviada and tiempo_transcurrido >= 0.50:
-                    self.stm32_brazo_retraido = False
-                    self.comandar_brazo('RETRAER')
-                    self.orden_retraer_enviada = True
-                elif self.orden_retraer_enviada and self.stm32_brazo_retraido:
-                    t_desde_home = (
-                        (now - self.ts_codigo_brazo_retraido)
-                        if self.ts_codigo_brazo_retraido is not None
-                        else 1.0
-                    )
-                    if t_desde_home >= 0.55:
-                        self.rehoming_en_calibracion = False
-                        self.orden_extender_enviada = False
-                        self.stm32_brazo_extendido = False
-                        self.tiempo_inicio_estado = now
-                        self.get_logger().info(
-                            "[CALIBRACIÓN BOMBA] Brazo sincronizado en HOME (código 3). "
-                            "Re-extendiendo recorrido completo para habilitar bomba en STM32..."
-                        )
-                return
-
             if not self.orden_extender_enviada and tiempo_transcurrido >= 0.50:
                 self.stm32_brazo_extendido = False
                 self.comandar_brazo('EXTENDER')
                 self.orden_extender_enviada = True
-                self.ts_orden_extender = now
                 self.get_logger().info(
                     f"[CALIBRACIÓN BOMBA] Extendiendo brazo +{self.desplazamiento_brazo_mm:.0f}mm "
                     "al encender el robot (esperando código 4 de STM32)..."
                 )
 
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
-                duracion_ext = (
-                    (self.ts_codigo_brazo_extendido - self.ts_orden_extender)
-                    if (self.ts_codigo_brazo_extendido is not None and self.ts_orden_extender is not None)
-                    else 10.0
+                self.comandar_bomba(True)
+                self.estado_actual = 'CAL_BOMBA_ACTIVA'
+                self.tiempo_inicio_estado = now
+                self.get_logger().info(
+                    f"[CALIBRACIÓN BOMBA] Brazo extendido confirmado (código 4). "
+                    f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s para llenar la manguera..."
                 )
-                # Un recorrido completo de ~400 mm a 40 mm/s tarda ~10 s. Si llegó a END en < 4.5 s,
-                # el brazo no partió desde HOME (ej. rutina anterior abortada) y screw_mm en la STM32
-                # puede ser < 390 mm (MARGEN_MM en bomba.c), lo que bloquearía la bomba.
-                if duracion_ext < 4.5:
-                    self.get_logger().warn(
-                        f"[CALIBRACIÓN BOMBA] El brazo tocó END en solo {duracion_ext:.1f}s "
-                        "(ya estaba extendido al iniciar, por lo que screw_mm < 390mm en STM32). "
-                        "Retrayendo a HOME primero para sincronizar posición..."
-                    )
-                    self.rehoming_en_calibracion = True
-                    self.orden_retraer_enviada = False
-                    self.stm32_brazo_retraido = False
-                    self.stm32_brazo_extendido = False
-                    self.tiempo_inicio_estado = now
-                    return
-
-                # Secuencia escalonada para evitar picos y caída acumulada de voltaje:
-                # 1) 0.00..0.45 s: esperar a que termine MOVE_Stepper(-10 mm) de INTR_END() con bomba APAGADA.
-                # 2) 0.45..0.85 s: enviar micro-avance de +8 mm (recupera screw_mm > 390 mm) con bomba APAGADA.
-                # 3) 0.85..2.00 s: enviar STOP_Stepper (0.0 mm -> DRV8825_Sleep(), 0 A) y dejar descansar
-                #    la batería ~1.15 s sin ninguna carga tras los 10 s de extensión del brazo.
-                # 4) >= 2.00 s: activar la bomba sola (con stepper en SLEEP y ruedas detenidas).
-                t_desde_end = (
-                    (now - self.ts_codigo_brazo_extendido)
-                    if self.ts_codigo_brazo_extendido is not None
-                    else 2.5
-                )
-                if not self.micro_avance_end_enviado and t_desde_end >= 0.45:
-                    msg_micro = Float32()
-                    msg_micro.data = 8.0  # +8 mm (+0.8 cm) recupera screw_mm > 390 mm sin tocar switch END
-                    self.brazo_pub.publish(msg_micro)
-                    self.micro_avance_end_enviado = True
-                elif self.micro_avance_end_enviado and not self.stepper_sleep_end_enviado and t_desde_end >= 0.85:
-                    msg_sleep = Float32()
-                    msg_sleep.data = 0.0  # STOP_Stepper -> fuerza DRV8825_Sleep() (0.0 A en stepper)
-                    self.brazo_pub.publish(msg_sleep)
-                    self.stepper_sleep_end_enviado = True
-                elif self.stepper_sleep_end_enviado and t_desde_end >= 2.00:
-                    self.comandar_bomba(True)
-                    self.estado_actual = 'CAL_BOMBA_ACTIVA'
-                    self.tiempo_inicio_estado = now
-                    self.get_logger().info(
-                        f"[CALIBRACIÓN BOMBA] Brazo extendido y stepper en SLEEP (código 4). "
-                        f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s para llenar la manguera..."
-                    )
 
         elif self.estado_actual == 'CAL_BOMBA_ACTIVA':
             msg_vel.linear.x = 0.0
@@ -828,56 +791,45 @@ class BombaRutinaNavegacion(Node):
                 self.tiempo_inicio_estado = now
                 self.get_logger().info(
                     f"[CALIBRACIÓN BOMBA] Cebado de {self.tiempo_calibracion_bomba:.1f}s completado. "
-                    f"Bomba apagada. Esperando 1.50s de recuperación de batería antes de retraer brazo..."
+                    f"Bomba apagada. Retrayendo brazo -{self.desplazamiento_brazo_mm:.0f}mm..."
                 )
 
         elif self.estado_actual == 'CAL_RETRAYENDO_BRAZO':
             msg_vel.linear.x = 0.0
 
-            if not self.orden_retraer_enviada and tiempo_transcurrido >= 1.50:
+            if not self.orden_retraer_enviada and tiempo_transcurrido >= 0.15:
                 self.comandar_brazo('RETRAER')
                 self.orden_retraer_enviada = True
 
             if self.orden_retraer_enviada and self.stm32_brazo_retraido and not self.brazo_extendido:
-                # Al recibir código 3 (INTR_HOME), el stepper se mueve +10 mm (MOVE_Stepper(BACK_MARGIN)).
-                # 1) A los 0.85 s enviamos STOP_Stepper (0.0 mm -> DRV8825_Sleep()) para asegurar 0 A en stepper.
-                # 2) Esperamos hasta 1.50 s con TODO en reposo (0 A) para que la tensión de la batería
-                #    se recupere por completo antes de arrancar los 4 motores de las ruedas en AVANZANDO.
-                t_desde_home = (
-                    (now - self.ts_codigo_brazo_retraido)
-                    if self.ts_codigo_brazo_retraido is not None
-                    else 2.0
-                )
-                if not self.stepper_sleep_home_enviado and t_desde_home >= 0.85:
-                    msg_sleep = Float32()
-                    msg_sleep.data = 0.0  # STOP_Stepper -> fuerza DRV8825_Sleep() (0 A)
-                    self.brazo_pub.publish(msg_sleep)
-                    self.stepper_sleep_home_enviado = True
-                elif self.stepper_sleep_home_enviado and t_desde_home >= 1.50:
-                    self.brazo_retraido_confirmado = True
-                    self.calibracion_bomba_completada = True
-                    self.tiempo_inicio_estado = now
-                    self.tiempo_ultimo_arbol = now
-                    self.rumbo_integral = 0.0
-                    self.rumbo_suavizado = 0.0
-                    self.error_previo = None
-                    self.derivada_error_filtrada = 0.0
+                self.brazo_retraido_confirmado = True
+                self.calibracion_bomba_completada = True
+                self.tiempo_inicio_estado = now
+                self.tiempo_ultimo_arbol = now
+                self.rumbo_integral = 0.0
+                self.rumbo_suavizado = 0.0
+                self.error_previo = None
+                self.derivada_error_filtrada = 0.0
 
-                    if self.usar_mapir and not self.mapir_calibrada:
-                        self.estado_actual = 'CALIBRANDO_MAPIR'
-                        msg_hab = Bool()
-                        msg_hab.data = True
-                        self.hab_cal_mapir_pub.publish(msg_hab)
-                        self.get_logger().info(
-                            "[CALIBRACIÓN BOMBA] Brazo retraído y stepper en SLEEP (código 3). "
-                            "Calibración de bomba finalizada. Pasando a calibración de cámara MAPIR..."
-                        )
-                    else:
-                        self.estado_actual = 'AVANZANDO'
-                        self.get_logger().info(
-                            "[CALIBRACIÓN BOMBA] Brazo retraído y stepper en SLEEP (código 3). "
-                            "Calibración finalizada. Iniciando búsqueda de árboles con rampa suave..."
-                        )
+                if self.usar_mapir and not self.mapir_calibrada:
+                    self.estado_actual = 'CALIBRANDO_MAPIR'
+                    msg_hab = Bool()
+                    msg_hab.data = True
+                    self.hab_cal_mapir_pub.publish(msg_hab)
+                    self.get_logger().info(
+                        "[CALIBRACIÓN BOMBA] Brazo retraído confirmado (código 3). "
+                        "Calibración de bomba finalizada. Pasando a calibración de cámara MAPIR..."
+                    )
+                else:
+                    self.enter_inicio_recibido = False
+                    self.estado_actual = 'ESPERANDO_ENTER'
+                    self.get_logger().info(
+                        "\n============================================================\n"
+                        " [CALIBRACIÓN COMPLETADA]\n"
+                        " Presione ENTER (en la terminal o en la ventana GUI) para\n"
+                        " iniciar el avance y la búsqueda de árboles...\n"
+                        "============================================================"
+                    )
 
         elif self.estado_actual == 'CALIBRANDO_MAPIR':
             msg_vel.linear.x = 0.0
@@ -891,6 +843,25 @@ class BombaRutinaNavegacion(Node):
                     throttle_duration_sec=2.5,
                 )
             else:
+                self.enter_inicio_recibido = False
+                self.estado_actual = 'ESPERANDO_ENTER'
+                self.tiempo_inicio_estado = now
+                self.get_logger().info(
+                    "\n============================================================\n"
+                    " [CALIBRACIÓN BOMBA Y MAPIR COMPLETADAS]\n"
+                    " Presione ENTER (en la terminal o en la ventana GUI) para\n"
+                    " iniciar el avance y la búsqueda de árboles...\n"
+                    "============================================================"
+                )
+
+        elif self.estado_actual == 'ESPERANDO_ENTER':
+            msg_vel.linear.x = 0.0
+            if not self.enter_inicio_recibido:
+                self.get_logger().info(
+                    "Calibración lista -> Esperando que presione ENTER para iniciar búsqueda de árboles...",
+                    throttle_duration_sec=3.0,
+                )
+            else:
                 self.inicio_rutina_ts = now
                 self.estado_actual = 'AVANZANDO'
                 self.tiempo_inicio_estado = now
@@ -900,7 +871,7 @@ class BombaRutinaNavegacion(Node):
                 self.error_previo = None
                 self.derivada_error_filtrada = 0.0
                 self.get_logger().info(
-                    "[CALIBRACIÓN MAPIR] Panel calibrado con éxito. Iniciando rutina de búsqueda de árboles..."
+                    "[INICIO RUTINA] Tecla ENTER recibida. Iniciando búsqueda de árboles..."
                 )
 
         elif self.estado_actual == 'AVANZANDO':
@@ -910,14 +881,10 @@ class BombaRutinaNavegacion(Node):
                 self.cmd_pub.publish(msg_vel)
                 return
 
-            # Durante los primeros 0.60 s de arranque desde reposo, mantener rumbo 0° (recto)
-            # para no exigir giro diferencial (skid-steer) mientras los 4 motores vencen la inercia
-            permitir_giro = tiempo_transcurrido >= 0.60
-            self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=permitir_giro)
-            vel_meta = (
+            self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=True)
+            msg_vel.linear.x = (
                 self.velocidad_correccion if self.en_correccion_lenta else self.velocidad_avance
             )
-            msg_vel.linear.x = self._velocidad_con_rampa_suave(vel_meta, tiempo_transcurrido)
 
             # Criterio de parada por timeout sin detectar árboles
             if tiempo_sin_ver_arbol >= self.timeout_sin_arbol:
@@ -1006,80 +973,27 @@ class BombaRutinaNavegacion(Node):
         elif self.estado_actual == 'EXTENDIENDO_BRAZO':
             msg_vel.linear.x = 0.0
 
-            # Garantizar que hayan pasado al menos 0.50 s desde el último código 3 (INTR_HOME)
-            # para que drv8825.c no esté ocupado en MOVE_Stepper(BACK_MARGIN) (state == RUN)
-            home_listo = (
-                self.ts_codigo_brazo_retraido is None
-                or (now - self.ts_codigo_brazo_retraido) >= 0.50
-            )
-            if not self.orden_extender_enviada and tiempo_transcurrido >= 0.15 and home_listo:
+            if not self.orden_extender_enviada and tiempo_transcurrido >= 0.10:
                 self.stm32_brazo_extendido = False
                 self.comandar_brazo('EXTENDER')
                 self.orden_extender_enviada = True
 
-            # Cuando la STM32 confirma código 4 (brazo extendido), esperamos 0.45 s a que termine
-            # MOVE_Stepper(-10 mm) de INTR_END(), compensamos +8 mm para asegurar screw_mm > 390 mm
-            # en bomba.c, encendemos la bomba con las ruedas aún detenidas (0.35 s para superar
-            # el pulso WAKE de 200 ms de la bomba sin competir con el arranque de los 4 motores)
-            # y luego iniciamos BARRIENDO_BRAZO.
+            # Cuando la STM32 confirma código 4 (brazo extendido), activa la bomba (si usar_bomba=True) e inicia barrido
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
                 if self.usar_bomba:
-                    # Secuencia escalonada anti-caída de voltaje:
-                    # 1) 0.00..0.45 s: esperar fin de MOVE_Stepper(-10 mm) de INTR_END() (bomba apagada).
-                    # 2) 0.45..0.85 s: micro-avance +8 mm del stepper (bomba apagada).
-                    # 3) 0.85..1.15 s: enviar STOP_Stepper (0.0 mm -> DRV8825_Sleep(), 0 A) y reposar 0.30 s.
-                    # 4) 1.15..1.65 s: encender bomba sola (ruedas detenidas, stepper en SLEEP) para que
-                    #    supere su pulso WAKE (100% PWM por 200 ms) y se estabilice al 60% PWM.
-                    # 5) >= 1.65 s: iniciar avance de barrido con rampa suave de velocidad.
-                    t_desde_end = (
-                        (now - self.ts_codigo_brazo_extendido)
-                        if self.ts_codigo_brazo_extendido is not None
-                        else 2.0
-                    )
-                    if not self.micro_avance_end_enviado and t_desde_end >= 0.45:
-                        msg_micro = Float32()
-                        msg_micro.data = 8.0  # +8 mm (+0.8 cm) recupera screw_mm > 390 mm en bomba.c
-                        self.brazo_pub.publish(msg_micro)
-                        self.micro_avance_end_enviado = True
-                    elif self.micro_avance_end_enviado and not self.stepper_sleep_end_enviado and t_desde_end >= 0.85:
-                        msg_sleep = Float32()
-                        msg_sleep.data = 0.0  # STOP_Stepper -> fuerza DRV8825_Sleep() (0 A)
-                        self.brazo_pub.publish(msg_sleep)
-                        self.stepper_sleep_end_enviado = True
-                    elif self.stepper_sleep_end_enviado and not self.bomba_activa and t_desde_end >= 1.15:
-                        self.comandar_bomba(True)
-                    elif self.stepper_sleep_end_enviado and self.bomba_activa and t_desde_end >= 1.65:
-                        self.estado_actual = 'BARRIENDO_BRAZO'
-                        self.tiempo_inicio_estado = now
-                        self.get_logger().info(
-                            f"STM32 confirmó brazo extendido (código 4) y bomba en régimen. "
-                            f"Iniciando barrido durante {self.tiempo_barrido_brazo:.1f}s..."
-                        )
-                else:
-                    t_desde_end = (
-                        (now - self.ts_codigo_brazo_extendido)
-                        if self.ts_codigo_brazo_extendido is not None
-                        else 1.0
-                    )
-                    if not self.stepper_sleep_end_enviado and t_desde_end >= 0.50:
-                        msg_sleep = Float32()
-                        msg_sleep.data = 0.0
-                        self.brazo_pub.publish(msg_sleep)
-                        self.stepper_sleep_end_enviado = True
-                    elif self.stepper_sleep_end_enviado and t_desde_end >= 0.80:
-                        self.estado_actual = 'BARRIENDO_BRAZO'
-                        self.tiempo_inicio_estado = now
-                        self.get_logger().info(
-                            f"STM32 confirmó brazo extendido (código 4). "
-                            f"Iniciando (sin bomba) barrido durante {self.tiempo_barrido_brazo:.1f}s..."
-                        )
+                    self.comandar_bomba(True)
+                self.estado_actual = 'BARRIENDO_BRAZO'
+                self.tiempo_inicio_estado = now
+                modo_barrido_txt = "Bomba ACTIVADA e iniciando" if self.usar_bomba else "Iniciando (sin bomba)"
+                self.get_logger().info(
+                    f"STM32 confirmó brazo extendido (código 4). "
+                    f"{modo_barrido_txt} barrido durante {self.tiempo_barrido_brazo:.1f}s..."
+                )
 
         elif self.estado_actual == 'BARRIENDO_BRAZO':
             # Avanza en línea recta con el brazo extendido (y bomba activa si usar_bomba=True) durante `tiempo_barrido_brazo`
             if tiempo_transcurrido < self.tiempo_barrido_brazo:
-                msg_vel.linear.x = self._velocidad_con_rampa_suave(
-                    self.velocidad_avance, tiempo_transcurrido
-                )
+                msg_vel.linear.x = self.velocidad_avance
                 self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=False)
             else:
                 msg_vel.linear.x = 0.0
@@ -1103,27 +1017,16 @@ class BombaRutinaNavegacion(Node):
         elif self.estado_actual == 'RETRAYENDO_BRAZO':
             msg_vel.linear.x = 0.0
 
-            if not self.orden_retraer_enviada and tiempo_transcurrido >= 1.00:
+            if not self.orden_retraer_enviada and tiempo_transcurrido >= 0.10:
                 self.comandar_brazo('RETRAER')
                 self.orden_retraer_enviada = True
 
             if self.orden_retraer_enviada and self.stm32_brazo_retraido and not self.brazo_extendido:
-                t_desde_home = (
-                    (now - self.ts_codigo_brazo_retraido)
-                    if self.ts_codigo_brazo_retraido is not None
-                    else 2.0
-                )
-                if not self.stepper_sleep_home_enviado and t_desde_home >= 0.85:
-                    msg_sleep = Float32()
-                    msg_sleep.data = 0.0  # STOP_Stepper -> fuerza DRV8825_Sleep() (0 A)
-                    self.brazo_pub.publish(msg_sleep)
-                    self.stepper_sleep_home_enviado = True
-                elif self.stepper_sleep_home_enviado and t_desde_home >= 1.40:
-                    self.brazo_retraido_confirmado = True
-                    if self._finalizar_o_continuar_siguiente_arbol(
-                        now, motivo_log="Barrido completado y brazo retraído (código 3 STM32)."
-                    ):
-                        return
+                self.brazo_retraido_confirmado = True
+                if self._finalizar_o_continuar_siguiente_arbol(
+                    now, motivo_log="Barrido completado y brazo retraído (código 3 STM32)."
+                ):
+                    return
 
         elif self.estado_actual == 'ENFRIAMIENTO':
             if not self.brazo_retraido_confirmado or self.brazo_extendido or self.bomba_activa:
@@ -1131,9 +1034,7 @@ class BombaRutinaNavegacion(Node):
                 self.cmd_pub.publish(msg_vel)
                 return
 
-            msg_vel.linear.x = self._velocidad_con_rampa_suave(
-                self.velocidad_avance, tiempo_transcurrido
-            )
+            msg_vel.linear.x = self.velocidad_avance
             self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=False)
 
             if tiempo_transcurrido >= self.tiempo_enfriamiento:

@@ -208,11 +208,7 @@ class RealSTM32Bridge(Node):
         if abs(desplazamiento_mm) < 1e-3:
             self.pendientes.append((STOP_STEPPER, 0.0))
         else:
-            # Solo limpiar brazo_extendido_confirmado si se inicia una extensión completa (> 50 mm)
-            # desde estado retraído; un micro-avance positivo (+8 mm) con el brazo ya extendido
-            # mantiene brazo_extendido_confirmado = True.
-            if desplazamiento_mm > 50.0 and not self.brazo_extendido_confirmado:
-                self.brazo_extendido_confirmado = False
+            self.brazo_extendido_confirmado = False
             desplazamiento_cm = desplazamiento_mm / 10.0
             self.pendientes.append((MOVE_STEPPER, desplazamiento_cm))
             accion = "EXTENDER" if desplazamiento_cm > 0.0 else "RETRAER"
