@@ -118,7 +118,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'velocidad_correccion',
-            default_value='0.065',
+            default_value='0.05',
             description='Velocidad reducida al corregir ángulos de rumbo grandes (m/s)',
         ),
         DeclareLaunchArgument(

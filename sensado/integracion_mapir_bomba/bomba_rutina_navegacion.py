@@ -51,11 +51,11 @@ class BombaRutinaNavegacion(Node):
         self.declare_parameter('distancia_meta', 0.85)         # Distancia a la hilera (m)
         self.declare_parameter('distancia_frenado', 0.50)      # Umbral obstáculo TF-Mini (m)
         self.declare_parameter('velocidad_avance', 0.20)       # Velocidad lineal habitual (m/s)
-        self.declare_parameter('velocidad_correccion', 0.065)  # Velocidad reducida al corregir ángulos grandes (m/s)
+        self.declare_parameter('velocidad_correccion', 0.05)   # Velocidad reducida al corregir ángulos grandes (m/s)
 
         # Parámetros de corrección suave de rumbo PID (LiDAR + IMU)
-        self.declare_parameter('kp_rumbo', 30.0)               # Ganancia proporcional (grados por metro de error)
-        self.declare_parameter('ki_rumbo', 5.0)                # Ganancia integral para vencer offset IMU y fricción
+        self.declare_parameter('kp_rumbo', 55.0)               # Ganancia proporcional (grados por metro de error)
+        self.declare_parameter('ki_rumbo', 20.0)               # Ganancia integral para vencer offset IMU y fricción
         self.declare_parameter('kd_rumbo', 5.0)                # Ganancia derivativa (grados por m/s de variación de error)
         self.declare_parameter('min_grados_rumbo', 7.0)        # Ángulo mínimo efectivo para mover las 4 ruedas
         self.declare_parameter('max_grados_rumbo', 30.0)       # Límite de ángulo suave. Tope máximo de giro
