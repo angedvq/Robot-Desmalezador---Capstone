@@ -26,7 +26,9 @@ from cv_bridge import CvBridge
 import cv2
 import numpy as np
 
-RGB_CALIB_FILE_PATH = os.path.expanduser("~/Capstone/ros2_ws/src/sensado/parametros_rgb_mapir.json")
+RGB_CALIB_FILE_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), '..', '..', 'parametros_rgb_mapir.json')
+)
 
 
 def detectar_panel_mapir_rgb(bgr: np.ndarray, vista_gui: np.ndarray = None):
@@ -157,6 +159,7 @@ class RgbMapirCalibracion(Node):
 
         # Visualización GUI
         self.declare_parameter('gui', True)
+        self.declare_parameter('mostrar_ventana', True)
         self.declare_parameter('log_calibracion', True)
 
         # Lectura de parámetros
@@ -185,12 +188,14 @@ class RgbMapirCalibracion(Node):
         )
 
         tiene_display = bool(os.environ.get('DISPLAY'))
-        solicita_ventana = bool(self.get_parameter('gui').value)
+        solicita_ventana = bool(self.get_parameter('gui').value) and bool(
+            self.get_parameter('mostrar_ventana').value
+        )
         self.mostrar_ventana = solicita_ventana and tiene_display
         if solicita_ventana and not tiene_display:
             self.get_logger().warn(
                 "Se solicitó gui=True pero no hay DISPLAY activo en la sesión SSH.\n"
-                "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -Y usuario@ip_rpi"
+                "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -Y g4@ip_rpi"
             )
 
         self.log_calibracion = bool(self.get_parameter('log_calibracion').value)
