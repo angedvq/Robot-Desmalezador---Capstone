@@ -52,6 +52,8 @@ setup(
             'mapir_procesamiento_nir = sensado.integracion_mapir.mapir_procesamiento_nir:main',
             'mapir_calibrador = sensado.integracion_mapir.mapir_calibrador:main',
             'mapir_rutina_navegacion = sensado.integracion_mapir.mapir_rutina_navegacion:main',
+            'rgb_mapir_driver = sensado.integracion_mapir.rgb_mapir_driver:main',
+            'rgb_mapir_calibracion = sensado.integracion_mapir.rgb_mapir_calibracion:main',
         ],
     },
 )
