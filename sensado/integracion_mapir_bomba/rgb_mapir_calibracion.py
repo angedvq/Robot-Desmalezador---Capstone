@@ -162,7 +162,6 @@ class RgbMapirCalibracion(Node):
 
         # Visualización GUI
         self.declare_parameter('gui', True)
-        self.declare_parameter('mostrar_ventana', True)
         self.declare_parameter('log_calibracion', True)
 
         # Lectura de parámetros
@@ -191,13 +190,12 @@ class RgbMapirCalibracion(Node):
         )
 
         tiene_display = bool(os.environ.get('DISPLAY'))
-        # Respetar gui:=true por defecto; solo desactivar si el usuario explícitamente pasó gui:=false
         solicita_ventana = bool(self.get_parameter('gui').value)
         self.mostrar_ventana = solicita_ventana and tiene_display
         if solicita_ventana and not tiene_display:
             self.get_logger().warn(
                 "Se solicitó gui=True pero no hay DISPLAY activo en la sesión SSH.\n"
-                "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -Y g4@ip_rpi"
+                "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -Y usuario@ip_rpi"
             )
 
         self.log_calibracion = bool(self.get_parameter('log_calibracion').value)
@@ -422,11 +420,6 @@ class RgbMapirCalibracion(Node):
         return np.clip(exg, 0, 255).astype(np.uint8)
 
     def image_callback(self, msg: Image):
-        # Mientras la bomba se está calibrando (extender -> 5s -> retraer), NO abrir la GUI
-        # ni imprimir nada de la MAPIR para que no se solapen ambas calibraciones.
-        if not self.calibracion_habilitada:
-            return
-
         try:
             cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         except Exception as e:
@@ -452,39 +445,46 @@ class RgbMapirCalibracion(Node):
 
         # =====================================================================
         # ETAPA 1: Calibración con el Panel de Reflectancia QR MAPIR
+        # (Solo procesa el panel cuando la bomba ya terminó su calibración)
         # =====================================================================
         if not self.calibrado:
-            ok_qr, med_qr = detectar_panel_mapir_rgb(cv_image, vista_gui=vista_debug)
-            if ok_qr and med_qr is not None:
-                self.muestras_panel.append(med_qr)
-                n_ok = len(self.muestras_panel)
-                cv2.putText(
-                    vista_debug,
-                    f"PANEL QR DETECTADO ({n_ok}/{self.frames_panel_requeridos}) | "
-                    f"23%R={med_qr['i23']:.0f}  51%R={med_qr['i51']:.0f}  87%R={med_qr['i87']:.0f}",
-                    (15, 95),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.70,
-                    (0, 255, 0),
-                    2,
-                )
-
-                if n_ok >= self.frames_panel_requeridos:
-                    med_prom = {
-                        k: float(np.median([m[k] for m in self.muestras_panel]))
-                        for k in ('i23', 'i51', 'i87', 'b51', 'g51', 'r51')
-                    }
-                    self._aplicar_calibracion_panel_rgb(
-                        med_prom, origen="Panel QR MAPIR Automático"
+            if self.calibracion_habilitada:
+                ok_qr, med_qr = detectar_panel_mapir_rgb(cv_image, vista_gui=vista_debug)
+                if ok_qr and med_qr is not None:
+                    self.muestras_panel.append(med_qr)
+                    n_ok = len(self.muestras_panel)
+                    cv2.putText(
+                        vista_debug,
+                        f"PANEL QR DETECTADO ({n_ok}/{self.frames_panel_requeridos}) | "
+                        f"23%R={med_qr['i23']:.0f}  51%R={med_qr['i51']:.0f}  87%R={med_qr['i87']:.0f}",
+                        (15, 95),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.70,
+                        (0, 255, 0),
+                        2,
                     )
 
+                    if n_ok >= self.frames_panel_requeridos:
+                        med_prom = {
+                            k: float(np.median([m[k] for m in self.muestras_panel]))
+                            for k in ('i23', 'i51', 'i87', 'b51', 'g51', 'r51')
+                        }
+                        self._aplicar_calibracion_panel_rgb(
+                            med_prom, origen="Panel QR MAPIR Automático"
+                        )
+
             cv2.rectangle(vista_debug, (0, 0), (ancho, 72), (20, 20, 20), -1)
+            estado_txt = (
+                "ESPERANDO CALIBRACION - APUNTAR PANEL QR MAPIR"
+                if self.calibracion_habilitada
+                else "PASO 1: CALIBRANDO BOMBA (ESPERE A QUE TERMINE PARA CALIBRAR MAPIR)..."
+            )
             cv2.putText(
                 vista_debug,
-                "ESPERANDO CALIBRACION - APUNTAR PANEL QR MAPIR",
+                estado_txt,
                 (15, 30),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.75,
+                0.72,
                 (0, 215, 255),
                 2,
             )
@@ -643,7 +643,7 @@ class RgbMapirCalibracion(Node):
             cv2.imshow(self.nombre_win_mask, mascara_limpia)
             cv2.imshow(self.nombre_win, vista_debug)
             key = cv2.waitKey(1) & 0xFF
-            if key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')):
+            if key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')) and self.calibracion_habilitada:
                 ya_estaba_calibrado = self.calibrado
                 self.calibrado = True
                 msg_lock = Bool()
@@ -656,7 +656,7 @@ class RgbMapirCalibracion(Node):
                     msg_ini = Bool()
                     msg_ini.data = True
                     self.pub_iniciar.publish(msg_ini)
-            elif key in (ord('r'), ord('R')):
+            elif key in (ord('r'), ord('R')) and self.calibracion_habilitada:
                 self.calibrado = False
                 self.muestras_panel.clear()
                 msg_lock = Bool()

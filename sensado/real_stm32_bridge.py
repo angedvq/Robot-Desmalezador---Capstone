@@ -67,6 +67,7 @@ class RealSTM32Bridge(Node):
         self.ultimo_cmd = 0.0
         self.bomba_encendida = False
         self.brazo_extendido_confirmado = False
+        self.retrayendo_brazo = False
         self.stop_solicitado = False
         self.en_movimiento = False
         self.primer_arranque = True
@@ -201,10 +202,14 @@ class RealSTM32Bridge(Node):
 
         # Si el valor de extension del brazo se acerca a 0, abortar movimiento
         if abs(desplazamiento_mm) < 1e-3:
+            self.retrayendo_brazo = False
             self.pendientes.append((STOP_STEPPER, 0.0))
         else:
             if desplazamiento_mm > 0.0:
                 self.brazo_extendido_confirmado = False
+                self.retrayendo_brazo = False
+            else:
+                self.retrayendo_brazo = True
             desplazamiento_cm = desplazamiento_mm / 10.0
             self.pendientes.append((MOVE_STEPPER, desplazamiento_cm))
             accion = "EXTENDER" if desplazamiento_cm > 0.0 else "RETRAER"
@@ -236,9 +241,15 @@ class RealSTM32Bridge(Node):
                 if b0 in (BRAZO_RETRAIDO, BRAZO_EXTENDIDO):
                     if b0 == BRAZO_EXTENDIDO:
                         self.brazo_extendido_confirmado = True
+                        self.retrayendo_brazo = False
                     elif b0 == BRAZO_RETRAIDO:
+                        # Ignorar códigos 3 (BRAZO_RETRAIDO) falsos por vibración si no se ordenó retraer
+                        if not self.retrayendo_brazo:
+                            del self.rx_buf[:2]
+                            continue
                         self.brazo_extendido_confirmado = False
                         self.bomba_encendida = False
+                        self.retrayendo_brazo = False
                     self.get_logger().info(
                         f"[STM32 -> RPi] Mensaje ({b0}): {MENSAJES_STM32[b0]}"
                     )

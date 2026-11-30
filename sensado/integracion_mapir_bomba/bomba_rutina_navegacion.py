@@ -254,6 +254,10 @@ class BombaRutinaNavegacion(Node):
                 "[STM32 -> Navegación] Código 4 recibido: Brazo totalmente EXTENDIDO."
             )
         elif codigo == STM32_BRAZO_RETRAIDO:
+            # Ignorar señales falsas del fin de carrera HOME (código 3) producidas por vibraciones
+            # cuando no se está retrayendo el brazo (ej. durante BARRIENDO_BRAZO o CAL_BOMBA_ACTIVA).
+            if self.estado_actual not in ('CAL_RETRAYENDO_BRAZO', 'RETRAYENDO_BRAZO'):
+                return
             self.stm32_brazo_retraido = True
             self.brazo_extendido = False
             self.brazo_retraido_confirmado = True
@@ -959,17 +963,30 @@ class BombaRutinaNavegacion(Node):
                 self.comandar_brazo('EXTENDER')
                 self.orden_extender_enviada = True
 
-            # Cuando la STM32 confirma código 4 (brazo extendido), activa la bomba (si usar_bomba=True) e inicia barrido
+            # Cuando la STM32 confirma código 4 (brazo extendido), primero enciende la bomba
+            # y espera 0.50 s con el robot detenido antes de avanzar en BARRIENDO_BRAZO
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
                 if self.usar_bomba:
-                    self.comandar_bomba(True)
-                self.estado_actual = 'BARRIENDO_BRAZO'
-                self.tiempo_inicio_estado = now
-                modo_barrido_txt = "Bomba ACTIVADA e iniciando" if self.usar_bomba else "Iniciando (sin bomba)"
-                self.get_logger().info(
-                    f"STM32 confirmó brazo extendido (código 4). "
-                    f"{modo_barrido_txt} barrido durante {self.tiempo_barrido_brazo:.1f}s..."
-                )
+                    if not self.bomba_activa:
+                        self.comandar_bomba(True)
+                        self.tiempo_inicio_estado = now
+                        self.get_logger().info(
+                            "STM32 confirmó brazo extendido (código 4). "
+                            "Bomba ACTIVADA, esperando 0.5s antes de avanzar en el barrido..."
+                        )
+                    elif tiempo_transcurrido >= 0.50:
+                        self.estado_actual = 'BARRIENDO_BRAZO'
+                        self.tiempo_inicio_estado = now
+                        self.get_logger().info(
+                            f"Iniciando avance de barrido con bomba activa durante {self.tiempo_barrido_brazo:.1f}s..."
+                        )
+                else:
+                    self.estado_actual = 'BARRIENDO_BRAZO'
+                    self.tiempo_inicio_estado = now
+                    self.get_logger().info(
+                        f"STM32 confirmó brazo extendido (código 4). "
+                        f"Iniciando (sin bomba) barrido durante {self.tiempo_barrido_brazo:.1f}s..."
+                    )
 
         elif self.estado_actual == 'BARRIENDO_BRAZO':
             # Avanza en línea recta con el brazo extendido (y bomba activa si usar_bomba=True) durante `tiempo_barrido_brazo`
