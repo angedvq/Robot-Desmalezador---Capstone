@@ -25,6 +25,8 @@ Soporta los 4 modos de operación posibles:
 """
 
 import math
+import sys
+import threading
 import time
 import rclpy
 from rclpy.node import Node
@@ -123,6 +125,7 @@ class BombaRutinaNavegacion(Node):
         self.grados_pub = self.create_publisher(Float32, '/navegacion/corregir_grados', 10)
         self.brazo_pub = self.create_publisher(Float32, '/brazo_mm', 10)
         self.bomba_pub = self.create_publisher(Bool, '/bomba', 10)
+        self.hab_cal_mapir_pub = self.create_publisher(Bool, '/mapir/habilitar_calibracion', 10)
 
         # ---------------------------------------------------------------------
         # Suscriptores de percepción (LiDAR, TF-Mini, MAPIR) y STM32
@@ -142,14 +145,32 @@ class BombaRutinaNavegacion(Node):
         self.cobertura_sub = self.create_subscription(
             Float32, '/mapir/porcentaje_maleza', self.cobertura_callback, 10
         )
+        self.calibrado_sub = self.create_subscription(
+            Bool, '/mapir/calibrado', self.mapir_calibrado_callback, 10
+        )
+        self.iniciar_avance_sub = self.create_subscription(
+            Bool, '/rutina/iniciar_avance', self.iniciar_avance_callback, 10
+        )
 
         # ---------------------------------------------------------------------
         # Variables de estado y temporizadores
-        # Si `usar_bomba=True`, inicia en `CAL_EXTENDIENDO_BRAZO` para cebar la manguera 5s.
-        # Si `usar_bomba=False`, salta la calibración de bomba e inicia directo en `AVANZANDO`.
+        # Orden estricto sin solapamiento:
+        # 1° Si `usar_bomba=True`, inicia en `CAL_EXTENDIENDO_BRAZO` (extiende -> bomba 5s -> retrae).
+        # 2° SOLO cuando termina toda la calibración de la bomba (código 3 recibido),
+        #    pasa a `CALIBRANDO_MAPIR` y habilita la calibración de la RGB MAPIR.
+        # 3° Una vez calibrada la MAPIR, pasa a `ESPERANDO_ENTER` hasta que el usuario presione Enter.
         # ---------------------------------------------------------------------
-        self.estado_actual = 'CAL_EXTENDIENDO_BRAZO' if self.usar_bomba else 'AVANZANDO'
+        if self.usar_bomba:
+            self.estado_actual = 'CAL_EXTENDIENDO_BRAZO'
+        elif self.usar_mapir:
+            self.estado_actual = 'CALIBRANDO_MAPIR'
+        else:
+            self.estado_actual = 'ESPERANDO_ENTER'
+
         self.calibracion_bomba_completada = not self.usar_bomba
+        self.mapir_calibrada = not self.usar_mapir
+        self.enter_inicio_recibido = False
+        self._iniciar_lector_tecla_enter()
         self.arboles_procesados = 0
         self.arboles_con_maleza = 0
         self.arbol_en_mira = False
@@ -262,6 +283,43 @@ class BombaRutinaNavegacion(Node):
                 self.max_cobertura_en_parada = max(
                     self.max_cobertura_en_parada, self.porcentaje_maleza_actual
                 )
+
+    def mapir_calibrado_callback(self, msg: Bool):
+        """Recibe confirmación de que la cámara RGB MAPIR ya fue calibrada."""
+        if self.estado_actual == 'CALIBRANDO_MAPIR':
+            self.mapir_calibrada = bool(msg.data)
+
+    def iniciar_avance_callback(self, msg: Bool):
+        """Recibe confirmación de la tecla Enter presionada en la GUI de la MAPIR."""
+        if bool(msg.data) and self.estado_actual == 'ESPERANDO_ENTER':
+            self.enter_inicio_recibido = True
+
+    def _iniciar_lector_tecla_enter(self):
+        """
+        Escucha en segundo plano la tecla Enter desde la terminal (`/dev/tty` o `sys.stdin`).
+        Solo activa `self.enter_inicio_recibido = True` cuando el nodo ya terminó de calibrar
+        primero la bomba y después la MAPIR, y está en el estado `ESPERANDO_ENTER`.
+        """
+        def _loop_enter():
+            stream = None
+            try:
+                stream = open('/dev/tty', 'r')
+            except Exception:
+                stream = sys.stdin
+
+            while rclpy.ok():
+                try:
+                    linea = stream.readline()
+                    if linea == '':
+                        time.sleep(0.2)
+                        continue
+                    if self.estado_actual == 'ESPERANDO_ENTER':
+                        self.enter_inicio_recibido = True
+                except Exception:
+                    time.sleep(0.2)
+
+        hilo = threading.Thread(target=_loop_enter, daemon=True)
+        hilo.start()
 
     def tree_callback(self, msg: PoseArray):
         """Recibe las detecciones de troncos en la ventana lateral."""
@@ -607,6 +665,8 @@ class BombaRutinaNavegacion(Node):
             'CAL_EXTENDIENDO_BRAZO',
             'CAL_BOMBA_ACTIVA',
             'CAL_RETRAYENDO_BRAZO',
+            'CALIBRANDO_MAPIR',
+            'ESPERANDO_ENTER',
             'VERIFICANDO_MALEZA',
             'EXTENDIENDO_BRAZO',
             'RETRAYENDO_BRAZO',
@@ -677,9 +737,17 @@ class BombaRutinaNavegacion(Node):
 
         # ---------------------------------------------------------------------
         # Máquina de Estados:
-        # Fase 0: Calibración inicial de bomba al encender (solo si usar_bomba=True)
-        # Fase 1: Navegación + Inspección MAPIR (si usar_mapir=True) + Barrido (con o sin Bomba)
+        # Fase 0.A: PRIMERO calibración de bomba al encender (si usar_bomba=True)
+        # Fase 0.B: DESPUÉS (solo cuando la bomba ya retrajo el brazo por completo) calibración RGB MAPIR
+        # Fase 0.C: DESPUÉS espera de tecla ENTER para iniciar la marcha
+        # Fase 1:   Navegación + Inspección RGB MAPIR + Barrido (con o sin Bomba)
         # ---------------------------------------------------------------------
+        if self.estado_actual in ('CAL_EXTENDIENDO_BRAZO', 'CAL_BOMBA_ACTIVA', 'CAL_RETRAYENDO_BRAZO'):
+            if self.usar_mapir:
+                msg_hab = Bool()
+                msg_hab.data = False
+                self.hab_cal_mapir_pub.publish(msg_hab)
+
         if self.estado_actual == 'CAL_EXTENDIENDO_BRAZO':
             msg_vel.linear.x = 0.0
 
@@ -725,12 +793,66 @@ class BombaRutinaNavegacion(Node):
             if self.orden_retraer_enviada and self.stm32_brazo_retraido and not self.brazo_extendido:
                 self.brazo_retraido_confirmado = True
                 self.calibracion_bomba_completada = True
+                self.tiempo_inicio_estado = now
+                self.tiempo_ultimo_arbol = now
+
+                if self.usar_mapir:
+                    self.mapir_calibrada = False
+                    self.estado_actual = 'CALIBRANDO_MAPIR'
+                    msg_hab = Bool()
+                    msg_hab.data = True
+                    self.hab_cal_mapir_pub.publish(msg_hab)
+                    self.get_logger().info(
+                        "[CALIBRACIÓN BOMBA] Brazo retraído confirmado (código 3). "
+                        "Calibración de bomba finalizada. Iniciando ahora calibración de cámara RGB MAPIR..."
+                    )
+                else:
+                    self.enter_inicio_recibido = False
+                    self.estado_actual = 'ESPERANDO_ENTER'
+                    self.get_logger().info(
+                        "\n============================================================\n"
+                        " [CALIBRACIÓN DE BOMBA COMPLETADA]\n"
+                        " Presione ENTER en la terminal para iniciar búsqueda de árboles...\n"
+                        "============================================================"
+                    )
+
+        elif self.estado_actual == 'CALIBRANDO_MAPIR':
+            msg_vel.linear.x = 0.0
+            msg_hab = Bool()
+            msg_hab.data = True
+            self.hab_cal_mapir_pub.publish(msg_hab)
+
+            if not self.mapir_calibrada:
+                self.get_logger().info(
+                    "Esperando calibracion RGB MAPIR - apuntar panel QR (o confirmar en GUI)",
+                    throttle_duration_sec=2.5,
+                )
+            else:
+                self.enter_inicio_recibido = False
+                self.estado_actual = 'ESPERANDO_ENTER'
+                self.tiempo_inicio_estado = now
+                self.get_logger().info(
+                    "\n============================================================\n"
+                    " [CALIBRACIÓN DE BOMBA Y RGB MAPIR COMPLETADAS]\n"
+                    " Presione ENTER (en la terminal o en la ventana GUI) para\n"
+                    " iniciar el avance y la búsqueda de árboles...\n"
+                    "============================================================"
+                )
+
+        elif self.estado_actual == 'ESPERANDO_ENTER':
+            msg_vel.linear.x = 0.0
+            if not self.enter_inicio_recibido:
+                self.get_logger().info(
+                    "Calibración lista -> Esperando que presione ENTER para iniciar búsqueda de árboles...",
+                    throttle_duration_sec=3.0,
+                )
+            else:
+                self.inicio_rutina_ts = now
                 self.estado_actual = 'AVANZANDO'
                 self.tiempo_inicio_estado = now
                 self.tiempo_ultimo_arbol = now
                 self.get_logger().info(
-                    "[CALIBRACIÓN BOMBA] Brazo retraído confirmado (código 3). "
-                    "Calibración de bomba finalizada. Iniciando rutina de búsqueda de árboles..."
+                    "[INICIO RUTINA] Tecla ENTER recibida. Iniciando rutina de búsqueda de árboles..."
                 )
 
         elif self.estado_actual == 'AVANZANDO':
