@@ -1,0 +1,14 @@
+{
+  "umbral_verde": 10,
+  "factor_luz_pct": 18,
+  "roi_ancho_cm": 18.0,
+  "roi_alto_cm": 10.0,
+  "min_ancho_cm": 3.0,
+  "min_alto_cm": 3.0,
+  "area_min_px": 250,
+  "gain_b": 0.791,
+  "gain_r": 0.929,
+  "i23": 38.0,
+  "i51": 48.0,
+  "i87": 64.5
+}
