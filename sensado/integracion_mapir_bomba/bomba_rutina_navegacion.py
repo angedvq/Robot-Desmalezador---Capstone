@@ -190,6 +190,7 @@ class BombaRutinaNavegacion(Node):
         self.stm32_brazo_extendido = False
         self.stm32_brazo_retraido = False
         self.brazo_retraido_confirmado = not self.usar_bomba
+        self.ts_brazo_extendido = None
 
         # Métricas acumuladas para el reporte final de la rutina
         self.inicio_rutina_ts = None
@@ -249,6 +250,8 @@ class BombaRutinaNavegacion(Node):
         """
         codigo = int(msg.data)
         if codigo == STM32_BRAZO_EXTENDIDO:
+            if not self.stm32_brazo_extendido:
+                self.ts_brazo_extendido = time.monotonic()
             self.stm32_brazo_extendido = True
             self.get_logger().info(
                 "[STM32 -> Navegación] Código 4 recibido: Brazo totalmente EXTENDIDO."
@@ -757,6 +760,7 @@ class BombaRutinaNavegacion(Node):
 
             if not self.orden_extender_enviada and tiempo_transcurrido >= 0.50:
                 self.stm32_brazo_extendido = False
+                self.ts_brazo_extendido = None
                 self.comandar_brazo('EXTENDER')
                 self.orden_extender_enviada = True
                 self.get_logger().info(
@@ -765,13 +769,21 @@ class BombaRutinaNavegacion(Node):
                 )
 
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
-                self.comandar_bomba(True)
-                self.estado_actual = 'CAL_BOMBA_ACTIVA'
-                self.tiempo_inicio_estado = now
-                self.get_logger().info(
-                    f"[CALIBRACIÓN BOMBA] Brazo extendido confirmado (código 4). "
-                    f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s para llenar la manguera..."
+                t_desde_end = (
+                    (now - self.ts_brazo_extendido)
+                    if self.ts_brazo_extendido is not None
+                    else 1.0
                 )
+                # Esperar 1.0 s tras recibir el código 4 para que el stepper termine su retroceso
+                # de 10 mm (MOVE_Stepper(-BACK_MARGIN)) y entre en DRV8825_Sleep() antes de encender la bomba
+                if t_desde_end >= 1.0:
+                    self.comandar_bomba(True)
+                    self.estado_actual = 'CAL_BOMBA_ACTIVA'
+                    self.tiempo_inicio_estado = now
+                    self.get_logger().info(
+                        f"[CALIBRACIÓN BOMBA] Brazo extendido confirmado (código 4 + 1.0s espera). "
+                        f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s para llenar la manguera..."
+                    )
 
         elif self.estado_actual == 'CAL_BOMBA_ACTIVA':
             msg_vel.linear.x = 0.0
@@ -960,31 +972,38 @@ class BombaRutinaNavegacion(Node):
 
             if not self.orden_extender_enviada and tiempo_transcurrido >= 0.10:
                 self.stm32_brazo_extendido = False
+                self.ts_brazo_extendido = None
                 self.comandar_brazo('EXTENDER')
                 self.orden_extender_enviada = True
 
-            # Cuando la STM32 confirma código 4 (brazo extendido), primero enciende la bomba
-            # y espera 0.50 s con el robot detenido antes de avanzar en BARRIENDO_BRAZO
+            # Cuando la STM32 confirma código 4 (brazo extendido):
+            # 1) Espera 1.0 s a que el stepper termine sus 10 mm de retroceso y pase a SLEEP.
+            # 2) Enciende la bomba y espera 0.50 s con el robot detenido antes de avanzar en BARRIENDO_BRAZO.
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
+                t_desde_end = (
+                    (now - self.ts_brazo_extendido)
+                    if self.ts_brazo_extendido is not None
+                    else 1.0
+                )
                 if self.usar_bomba:
-                    if not self.bomba_activa:
+                    if not self.bomba_activa and t_desde_end >= 1.0:
                         self.comandar_bomba(True)
                         self.tiempo_inicio_estado = now
                         self.get_logger().info(
-                            "STM32 confirmó brazo extendido (código 4). "
+                            "STM32 confirmó brazo extendido (código 4 + 1.0s espera). "
                             "Bomba ACTIVADA, esperando 0.5s antes de avanzar en el barrido..."
                         )
-                    elif tiempo_transcurrido >= 0.50:
+                    elif self.bomba_activa and tiempo_transcurrido >= 0.50:
                         self.estado_actual = 'BARRIENDO_BRAZO'
                         self.tiempo_inicio_estado = now
                         self.get_logger().info(
                             f"Iniciando avance de barrido con bomba activa durante {self.tiempo_barrido_brazo:.1f}s..."
                         )
-                else:
+                elif t_desde_end >= 1.0:
                     self.estado_actual = 'BARRIENDO_BRAZO'
                     self.tiempo_inicio_estado = now
                     self.get_logger().info(
-                        f"STM32 confirmó brazo extendido (código 4). "
+                        f"STM32 confirmó brazo extendido (código 4 + 1.0s espera). "
                         f"Iniciando (sin bomba) barrido durante {self.tiempo_barrido_brazo:.1f}s..."
                     )
 
