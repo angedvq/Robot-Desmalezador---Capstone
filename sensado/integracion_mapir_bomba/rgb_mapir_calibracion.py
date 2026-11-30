@@ -135,8 +135,11 @@ class RgbMapirCalibracion(Node):
         # ---------------------------------------------------------------------
         # Parámetros simples (misma filosofía directa que procesamiento_nir.py)
         # ---------------------------------------------------------------------
+        # Si la rutina completa está corriendo con bomba, aunque el launch antiguo no haya pasado
+        # esperar_habilitacion_rutina:=true, por defecto iniciamos esperando la señal de la rutina
+        # (/mapir/habilitar_calibracion) si usar_bomba está activo.
         self.declare_parameter('requiere_calibracion_panel', True)
-        self.declare_parameter('esperar_habilitacion_rutina', False)
+        self.declare_parameter('esperar_habilitacion_rutina', True)
         self.declare_parameter('umbral_verde', 22)           # Único umbral directo de verdor (2*G - R - B)
         self.declare_parameter('factor_luz_pct', 25)         # % del contraste del panel (I_87 - I_23)
         self.declare_parameter('frames_panel_requeridos', 6)
@@ -188,9 +191,8 @@ class RgbMapirCalibracion(Node):
         )
 
         tiene_display = bool(os.environ.get('DISPLAY'))
-        solicita_ventana = bool(self.get_parameter('gui').value) and bool(
-            self.get_parameter('mostrar_ventana').value
-        )
+        # Respetar gui:=true por defecto; solo desactivar si el usuario explícitamente pasó gui:=false
+        solicita_ventana = bool(self.get_parameter('gui').value)
         self.mostrar_ventana = solicita_ventana and tiene_display
         if solicita_ventana and not tiene_display:
             self.get_logger().warn(
