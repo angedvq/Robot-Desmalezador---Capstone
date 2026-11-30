@@ -688,7 +688,7 @@ class BombaRutinaNavegacion(Node):
             or (self.ultimo_tfmini_ts is not None and (now - self.ultimo_tfmini_ts) <= self.tfmini_timeout)
         )
 
-        if (not lidar_ok or not tfmini_ok) and not detenido_en_arbol:
+        if (not lidar_ok or not tfmini_ok):
             if not self.en_pausa_por_watchdog:
                 self._pausar_relojes(now)
                 self.en_pausa_por_watchdog = True
