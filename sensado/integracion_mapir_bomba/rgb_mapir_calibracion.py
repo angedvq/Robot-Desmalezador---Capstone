@@ -16,6 +16,7 @@ Características de sincronización con la bomba (`bomba_funcional`):
 
 import json
 import os
+import threading
 import time
 from collections import deque
 import rclpy
@@ -26,6 +27,8 @@ from std_msgs.msg import Bool, Float32
 from cv_bridge import CvBridge
 import cv2
 import numpy as np
+
+from sensado.integracion_mapir_bomba.web_gui_mapir import WebGuiMapirServer
 
 RGB_CALIB_FILE_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), '..', '..', 'parametros_rgb_mapir.json')
@@ -162,8 +165,10 @@ class RgbMapirCalibracion(Node):
         self.declare_parameter('ventana_frames', 5)
         self.declare_parameter('frames_confirmacion', 3)
 
-        # Visualización GUI
+        # Visualización GUI ('web' = streaming MJPEG en navegador, 'opencv' = ventana X11)
         self.declare_parameter('gui', True)
+        self.declare_parameter('modo_gui', 'web')
+        self.declare_parameter('web_port', 8080)
         self.declare_parameter('log_calibracion', True)
 
         # Lectura de parámetros
@@ -194,16 +199,31 @@ class RgbMapirCalibracion(Node):
 
         tiene_display = bool(os.environ.get('DISPLAY'))
         solicita_ventana = bool(self.get_parameter('gui').value)
-        self.mostrar_ventana = solicita_ventana and tiene_display
-        if solicita_ventana and not tiene_display:
-            self.get_logger().warn(
-                "Se solicitó gui=True pero no hay DISPLAY activo en la sesión SSH.\n"
-                "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -Y usuario@ip_rpi"
-            )
+        modo_gui = str(self.get_parameter('modo_gui').value).strip().lower()
+        self.web_port = int(self.get_parameter('web_port').value)
+
+        self.mostrar_ventana = False
+        self.usar_web_gui = False
+        self.web_server = None
+        if solicita_ventana and modo_gui not in ('ninguno', 'none', 'off', 'false'):
+            if modo_gui == 'web':
+                self.usar_web_gui = True
+            else:
+                self.mostrar_ventana = tiene_display
+                if not tiene_display:
+                    self.get_logger().warn(
+                        "Se solicitó gui=True (modo_gui=opencv) pero no hay DISPLAY activo en la sesión SSH.\n"
+                        "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -YC usuario@ip_rpi"
+                    )
 
         self.log_calibracion = bool(self.get_parameter('log_calibracion').value)
         self.trackbars_creados = False
         self.nombre_win = "Deteccion RGB MAPIR (Panel QR + Umbral Verde Directo)"
+        self._lock_web = threading.Lock()
+        self._acciones_web = deque()
+        self._ultimo_maleza = False
+        self._ultimo_porcentaje = 0.0
+        self._ultimo_area_px = 0.0
 
         # Estado de calibración:
         # Si esperar_habilitacion_rutina=True, NO se habilita ni abre la GUI hasta que la rutina
@@ -243,13 +263,27 @@ class RgbMapirCalibracion(Node):
 
         self.create_timer(0.20, self._publicar_estado_calibracion)
 
+        if self.usar_web_gui:
+            self.web_server = WebGuiMapirServer(
+                port=self.web_port,
+                get_status_cb=self._obtener_estado_web,
+                update_params_cb=self._actualizar_params_web,
+                action_cb=self._encolar_accion_web,
+            )
+            url_web = self.web_server.iniciar()
+            self.get_logger().info(f"[RGB MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
+
         if not self.esperar_habilitacion_rutina:
+            modo_str = (
+                f"WEB ({self.web_port})" if self.usar_web_gui
+                else ("OPENCV" if self.mostrar_ventana else "DESACTIVADA")
+            )
             self.get_logger().info(
                 f"rgb_mapir_calibracion iniciado | "
                 f"Calibración con panel QR: {'ACTIVA (esperando panel)' if not self.calibrado else 'OMITIDA'} | "
                 f"Umbral Verde: {self.umbral_verde} | ROI: {self.roi_ancho_cm:.0f}x{self.roi_alto_cm:.0f}cm | "
                 f"BBox mín: {self.min_ancho_cm:.1f}x{self.min_alto_cm:.1f}cm | Área mín: {self.area_min_px}px | "
-                f"GUI: {'ABIERTA' if self.mostrar_ventana else 'SIN DISPLAY'}"
+                f"GUI: {modo_str}"
             )
 
     def _habilitar_cal_callback(self, msg: Bool):
@@ -424,7 +458,79 @@ class RgbMapirCalibracion(Node):
         exg = (2.0 * g) - r - b
         return np.clip(exg, 0, 255).astype(np.uint8)
 
+    def _obtener_estado_web(self) -> dict:
+        with self._lock_web:
+            return {
+                'calibracion_habilitada': bool(self.calibracion_habilitada),
+                'calibrado': bool(self.calibrado),
+                'maleza': bool(self._ultimo_maleza),
+                'porcentaje': float(self._ultimo_porcentaje),
+                'area_px': float(self._ultimo_area_px),
+                'gain_r': float(self.gain_r),
+                'gain_b': float(self.gain_b),
+                'aviso_guardado': bool(time.time() < self.aviso_guardado_hasta),
+                'umbral_verde': int(self.umbral_verde),
+                'factor_luz_pct': int(self.factor_luz_pct),
+                'roi_ancho_cm': int(round(self.roi_ancho_cm)),
+                'roi_alto_cm': int(round(self.roi_alto_cm)),
+                'min_maleza_mm': int(round(self.min_ancho_cm * 10.0)),
+                'area_min_px': int(self.area_min_px),
+            }
+
+    def _actualizar_params_web(self, data: dict):
+        with self._lock_web:
+            if 'umbral_verde' in data:
+                self.umbral_verde = max(1, min(150, int(data['umbral_verde'])))
+            if 'factor_luz_pct' in data:
+                self.factor_luz_pct = max(5, min(100, int(data['factor_luz_pct'])))
+            if 'roi_ancho_cm' in data:
+                self.roi_ancho_cm = float(max(5, min(45, int(data['roi_ancho_cm']))))
+            if 'roi_alto_cm' in data:
+                self.roi_alto_cm = float(max(5, min(45, int(data['roi_alto_cm']))))
+            if 'min_maleza_mm' in data:
+                mm = max(10, min(100, int(data['min_maleza_mm'])))
+                self.min_ancho_cm = float(mm) / 10.0
+                self.min_alto_cm = float(mm) / 10.0
+            if 'area_min_px' in data:
+                self.area_min_px = max(50, min(4000, int(data['area_min_px'])))
+
+    def _encolar_accion_web(self, accion: str):
+        with self._lock_web:
+            self._acciones_web.append(str(accion))
+
+    def _procesar_acciones_web(self):
+        acciones = []
+        with self._lock_web:
+            while self._acciones_web:
+                acciones.append(self._acciones_web.popleft())
+
+        for act in acciones:
+            if not self.calibracion_habilitada:
+                continue
+            if act in ('guardar', 'iniciar'):
+                self.calibrado = True
+                msg_lock = Bool()
+                msg_lock.data = True
+                self.pub_lock_exp.publish(msg_lock)
+                self._publicar_estado_calibracion()
+                self._guardar_calibracion_json()
+                if act == 'iniciar':
+                    msg_ini = Bool()
+                    msg_ini.data = True
+                    self.pub_iniciar.publish(msg_ini)
+            elif act == 'recalibrar':
+                self.calibrado = False
+                self.muestras_panel.clear()
+                msg_lock = Bool()
+                msg_lock.data = False
+                self.pub_lock_exp.publish(msg_lock)
+                self._publicar_estado_calibracion()
+                self.get_logger().info(
+                    "[CALIBRACIÓN RGB MAPIR] Re-calibración activada. Apunte el panel QR MAPIR a la cámara..."
+                )
+
     def image_callback(self, msg: Image):
+        self._procesar_acciones_web()
         try:
             cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         except Exception as e:
@@ -643,10 +749,17 @@ class RgbMapirCalibracion(Node):
                 2,
             )
 
+        self._ultimo_maleza = bool(maleza_confirmada)
+        self._ultimo_porcentaje = float(porcentaje_maleza)
+        self._ultimo_area_px = float(area_maleza_total)
+
         if self.pub_debug_img.get_subscription_count() > 0:
             msg_dbg = self.bridge.cv2_to_imgmsg(vista_debug, encoding='bgr8')
             msg_dbg.header = msg.header
             self.pub_debug_img.publish(msg_dbg)
+
+        if self.usar_web_gui and self.web_server is not None:
+            self.web_server.actualizar_frame(vista_debug)
 
         if self.mostrar_ventana:
             vista_gui = cv2.resize(vista_debug, (320, 180), interpolation=cv2.INTER_LINEAR)
@@ -677,6 +790,12 @@ class RgbMapirCalibracion(Node):
                 )
 
 
+    def cerrar(self):
+        if self.web_server is not None:
+            self.web_server.cerrar()
+            self.web_server = None
+
+
 def main(args=None):
     rclpy.init(args=args)
     nodo = RgbMapirCalibracion()
@@ -685,6 +804,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        nodo.cerrar()
         try:
             cv2.destroyAllWindows()
         except Exception:

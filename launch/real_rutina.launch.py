@@ -45,6 +45,8 @@ def generate_launch_description():
     area_min_px = LaunchConfiguration('area_min_px')
     bloquear_auto_exposicion = LaunchConfiguration('bloquear_auto_exposicion')
     gui = LaunchConfiguration('gui')
+    modo_gui = LaunchConfiguration('modo_gui')
+    web_port = LaunchConfiguration('web_port')
     log_calibracion = LaunchConfiguration('log_calibracion')
 
     # Nodo unificado que gestiona los 4 casos posibles de (usar_mapir x usar_bomba):
@@ -150,7 +152,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'tiempo_calibracion_bomba',
-            default_value='5.0',
+            default_value='3.0',
             description='Tiempo inicial con brazo extendido y bomba activa para llenar la manguera al encender (s)',
         ),
         DeclareLaunchArgument(
@@ -251,7 +253,17 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'gui',
             default_value='true',
-            description='Mostrar ventana GUI de la cámara RGB MAPIR tras finalizar calibración de bomba',
+            description='Mostrar GUI de la cámara RGB MAPIR (web u opencv)',
+        ),
+        DeclareLaunchArgument(
+            'modo_gui',
+            default_value='web',
+            description="Modo de visualización de la cámara RGB MAPIR: 'web' (streaming MJPEG en navegador) o 'opencv' (ventana directa X11)",
+        ),
+        DeclareLaunchArgument(
+            'web_port',
+            default_value='8080',
+            description='Puerto HTTP del servidor MJPEG cuando modo_gui:=web',
         ),
         DeclareLaunchArgument(
             'log_calibracion',
@@ -340,6 +352,8 @@ def generate_launch_description():
                 'px_por_cm': px_por_cm,
                 'area_min_px': area_min_px,
                 'gui': gui,
+                'modo_gui': modo_gui,
+                'web_port': web_port,
                 'log_calibracion': log_calibracion,
             }],
             condition=IfCondition(usar_mapir),

@@ -25,8 +25,8 @@ class RealRutinaNavegacion(Node):
         self.declare_parameter('velocidad_correccion', 0.065)  # Velocidad reducida al corregir ángulos grandes (m/s)
 
         # Parámetros de corrección suave de rumbo PID (LiDAR + IMU)
-        self.declare_parameter('kp_rumbo', 30.0)              # Ganancia proporcional (grados por metro de error) kp=55
-        self.declare_parameter('ki_rumbo', 5.0)              # Ganancia integral para vencer offset IMU y fricción ki=20
+        self.declare_parameter('kp_rumbo', 55.0)              # Ganancia proporcional (grados por metro de error) kp=55
+        self.declare_parameter('ki_rumbo', 20.0)              # Ganancia integral para vencer offset IMU y fricción ki=20
         self.declare_parameter('kd_rumbo', 5.0)              # Ganancia derivativa (grados por m/s de variación de error) kd=15
         self.declare_parameter('min_grados_rumbo', 7.0)       # Ángulo mínimo efectivo para mover las 4 ruedas
         self.declare_parameter('max_grados_rumbo', 30.0)      # Límite de ángulo suave. Tope maximo de giro
