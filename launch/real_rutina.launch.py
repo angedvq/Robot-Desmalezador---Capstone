@@ -122,7 +122,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'velocidad_correccion',
-            default_value='0.065',
+            default_value='0.05',
             description='Velocidad reducida al corregir ángulos de rumbo grandes (m/s)',
         ),
         DeclareLaunchArgument(
@@ -132,7 +132,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'umbral_angulo_lento',
-            default_value='18.0',
+            default_value='14.0',
             description='Ángulo de corrección (grados) desde el cual el robot baja su velocidad a velocidad_correccion',
         ),
         DeclareLaunchArgument(

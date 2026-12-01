@@ -553,6 +553,12 @@ class RgbMapirCalibracion(Node):
             self.area_min_px = max(50, cv2.getTrackbarPos("Area Min px", self.nombre_win))
 
         vista_debug = cv_image.copy()
+        banner_h = max(26, min(64, int(round(alto * 0.13))))
+        escala_txt = max(0.34, min(0.70, float(ancho) / 1100.0))
+        escala_sub = max(0.28, min(0.50, float(ancho) / 1450.0))
+        grosor_txt = 2 if ancho >= 800 else 1
+        y_l1 = max(11, int(round(banner_h * 0.46)))
+        y_l2 = max(y_l1 + 10, int(round(banner_h * 0.86)))
 
         # =====================================================================
         # ETAPA 1: Calibración con el Panel de Reflectancia QR MAPIR
@@ -566,13 +572,13 @@ class RgbMapirCalibracion(Node):
                     n_ok = len(self.muestras_panel)
                     cv2.putText(
                         vista_debug,
-                        f"PANEL QR DETECTADO ({n_ok}/{self.frames_panel_requeridos}) | "
-                        f"23%R={med_qr['i23']:.0f}  51%R={med_qr['i51']:.0f}  87%R={med_qr['i87']:.0f}",
-                        (15, 95),
+                        f"PANEL QR ({n_ok}/{self.frames_panel_requeridos}) | "
+                        f"23%={med_qr['i23']:.0f} 51%={med_qr['i51']:.0f} 87%={med_qr['i87']:.0f}",
+                        (10, banner_h + 16),
                         cv2.FONT_HERSHEY_SIMPLEX,
-                        0.70,
+                        escala_txt,
                         (0, 255, 0),
-                        2,
+                        grosor_txt,
                     )
 
                     if n_ok >= self.frames_panel_requeridos:
@@ -584,27 +590,27 @@ class RgbMapirCalibracion(Node):
                             med_prom, origen="Panel QR MAPIR Automático"
                         )
 
-            cv2.rectangle(vista_debug, (0, 0), (ancho, 72), (20, 20, 20), -1)
+            cv2.rectangle(vista_debug, (0, 0), (ancho, banner_h), (20, 20, 20), -1)
             estado_txt = (
-                "ESPERANDO CALIBRACION - APUNTAR PANEL QR MAPIR"
+                "APUNTAR PANEL QR MAPIR"
                 if self.calibracion_habilitada
-                else "PASO 1: CALIBRANDO BOMBA (ESPERE A QUE TERMINE PARA CALIBRAR MAPIR)..."
+                else "PASO 1: CALIBRANDO BOMBA..."
             )
             cv2.putText(
                 vista_debug,
                 estado_txt,
-                (15, 30),
+                (10, y_l1),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.72,
+                escala_txt,
                 (0, 215, 255),
-                2,
+                grosor_txt,
             )
             cv2.putText(
                 vista_debug,
-                "Apunte el panel QR a la camara o presione Enter/Espacio para usar el Umbral Verde actual",
-                (15, 58),
+                "Panel QR o Enter/Guardar",
+                (10, y_l2),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
+                escala_sub,
                 (255, 255, 255),
                 1,
             )
@@ -616,7 +622,6 @@ class RgbMapirCalibracion(Node):
         px_por_cm_efectivo = self.px_por_cm * escala_res
         area_min_efectiva = max(15.0, float(self.area_min_px) * (escala_res ** 2))
         min_px_ruido = max(4, int(round(8.0 * escala_res)))
-        area_naranja_min = max(10.0, 80.0 * (escala_res ** 2))
 
         roi_w_px = min(ancho, int(round(self.roi_ancho_cm * px_por_cm_efectivo)))
         roi_h_px = min(alto, int(round(self.roi_alto_cm * px_por_cm_efectivo)))
@@ -683,17 +688,6 @@ class RgbMapirCalibracion(Node):
                     (0, 255, 0),
                     2,
                 )
-            elif area >= area_naranja_min:
-                cv2.rectangle(vista_debug, (gx, gy), (gx + bw, gy + bh), (0, 140, 255), 1)
-                cv2.putText(
-                    vista_debug,
-                    f"<{self.min_ancho_cm:.1f}cm ({ancho_cm:.1f}x{alto_cm:.1f}cm)",
-                    (gx, max(20, gy - 6)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45,
-                    (0, 140, 255),
-                    1,
-                )
 
         maleza_frame_actual = (num_manchas_validas > 0) and self.calibrado
         self.historial_deteccion.append(maleza_frame_actual)
@@ -714,19 +708,18 @@ class RgbMapirCalibracion(Node):
         p95_roi = float(np.percentile(verde_roi, 95)) if verde_roi.size > 0 else 0.0
 
         if self.calibrado:
-            cv2.rectangle(vista_debug, (0, 0), (ancho, 72), (20, 20, 20), -1)
+            cv2.rectangle(vista_debug, (0, 0), (ancho, banner_h), (20, 20, 20), -1)
             color_estado = (0, 255, 0) if maleza_confirmada else (0, 165, 255)
             texto_estado = (
                 f"MALEZA: {'SI' if maleza_confirmada else 'NO'} "
-                f"(votos {votos_positivos}/{self.ventana_frames} | area={int(area_maleza_total)}px)"
+                f"({votos_positivos}/{self.ventana_frames} | {int(area_maleza_total)}px)"
             )
-            info_wb = f"WB(R:{self.gain_r:.2f},B:{self.gain_b:.2f}) | "
             texto_cal = (
-                f"{info_wb}Umbral Verde: {self.umbral_verde} | "
-                f"ROI Verde Med:{mediana_roi:.0f} P95:{p95_roi:.0f} | Enter: Guardar/Iniciar | 'r': Re-calibrar panel"
+                f"Umbral:{self.umbral_verde} WB({self.gain_r:.2f},{self.gain_b:.2f}) "
+                f"Med:{mediana_roi:.0f} P95:{p95_roi:.0f}"
             )
-            cv2.putText(vista_debug, texto_estado, (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color_estado, 2)
-            cv2.putText(vista_debug, texto_cal, (15, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.53, (255, 255, 255), 1)
+            cv2.putText(vista_debug, texto_estado, (10, y_l1), cv2.FONT_HERSHEY_SIMPLEX, escala_txt, color_estado, grosor_txt)
+            cv2.putText(vista_debug, texto_cal, (10, y_l2), cv2.FONT_HERSHEY_SIMPLEX, escala_sub, (255, 255, 255), 1)
 
             if self.log_calibracion:
                 self.get_logger().info(
@@ -738,15 +731,16 @@ class RgbMapirCalibracion(Node):
                 )
 
         if time.time() < self.aviso_guardado_hasta:
-            cv2.rectangle(vista_debug, (15, alto - 60), (ancho - 15, alto - 15), (0, 140, 0), -1)
+            aviso_h = max(20, int(round(alto * 0.10)))
+            cv2.rectangle(vista_debug, (8, alto - aviso_h - 4), (ancho - 8, alto - 4), (0, 140, 0), -1)
             cv2.putText(
                 vista_debug,
-                f"PARAMETROS GUARDADOS EN: {RGB_CALIB_FILE_PATH}",
-                (25, alto - 30),
+                "PARAMETROS GUARDADOS",
+                (14, alto - max(8, aviso_h // 3)),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.62,
+                escala_sub,
                 (255, 255, 255),
-                2,
+                1,
             )
 
         self._ultimo_maleza = bool(maleza_confirmada)
