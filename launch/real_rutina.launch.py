@@ -32,16 +32,18 @@ def generate_launch_description():
     usar_mapir = LaunchConfiguration('usar_mapir')
     usar_bomba = LaunchConfiguration('usar_bomba')
 
-    # Parámetros de calibración / umbralización de la cámara MAPIR
-    modo_umbral = LaunchConfiguration('modo_umbral')
-    umbral_nir_min = LaunchConfiguration('umbral_nir_min')
-    umbral_nir_fijo = LaunchConfiguration('umbral_nir_fijo')
-    delta_contraste_fondo = LaunchConfiguration('delta_contraste_fondo')
+    # Parámetros de calibración / umbralización de la cámara RGB MAPIR Survey 2
+    requiere_calibracion_panel = LaunchConfiguration('requiere_calibracion_panel')
+    umbral_verde = LaunchConfiguration('umbral_verde')
+    factor_luz_pct = LaunchConfiguration('factor_luz_pct')
+    roi_ancho_cm = LaunchConfiguration('roi_ancho_cm')
+    roi_alto_cm = LaunchConfiguration('roi_alto_cm')
     min_ancho_cm = LaunchConfiguration('min_ancho_cm')
     min_alto_cm = LaunchConfiguration('min_alto_cm')
     px_por_cm = LaunchConfiguration('px_por_cm')
     area_min_px = LaunchConfiguration('area_min_px')
-    mostrar_ventana = LaunchConfiguration('mostrar_ventana')
+    bloquear_auto_exposicion = LaunchConfiguration('bloquear_auto_exposicion')
+    gui = LaunchConfiguration('gui')
     log_calibracion = LaunchConfiguration('log_calibracion')
 
     # Nodo unificado que gestiona los 4 casos posibles de (usar_mapir x usar_bomba):
@@ -191,54 +193,64 @@ def generate_launch_description():
             description='Habilitar calibración inicial de 5s y activación de la bomba durante el barrido (true/false)',
         ),
         DeclareLaunchArgument(
-            'modo_umbral',
-            default_value='hibrido',
-            description='Modo de umbralización MAPIR: hibrido (fondo + delta) o fijo',
+            'requiere_calibracion_panel',
+            default_value='true',
+            description='Esperar calibración con el panel QR MAPIR después de calibrar la bomba',
         ),
         DeclareLaunchArgument(
-            'umbral_nir_min',
-            default_value='150',
-            description='Intensidad NIR mínima absoluta para considerar maleza (0..255)',
+            'umbral_verde',
+            default_value='22',
+            description='Umbral de verdor directo (2*G - R - B) para la cámara RGB MAPIR',
         ),
         DeclareLaunchArgument(
-            'umbral_nir_fijo',
-            default_value='180',
-            description='Umbral NIR estático cuando modo_umbral:=fijo (0..255)',
+            'factor_luz_pct',
+            default_value='25',
+            description='Porcentaje del contraste del panel QR MAPIR para fijar umbral_verde',
         ),
         DeclareLaunchArgument(
-            'delta_contraste_fondo',
-            default_value='35',
-            description='Diferencia mínima de intensidad NIR sobre la mediana del suelo en modo híbrido',
+            'roi_ancho_cm',
+            default_value='18.0',
+            description='Ancho físico de la Región de Interés (ROI) centrada (cm)',
+        ),
+        DeclareLaunchArgument(
+            'roi_alto_cm',
+            default_value='10.0',
+            description='Alto físico de la Región de Interés (ROI) centrada (cm)',
         ),
         DeclareLaunchArgument(
             'min_ancho_cm',
-            default_value='5.0',
+            default_value='3.0',
             description='Ancho mínimo del bounding box de maleza para ser considerada válida (cm)',
         ),
         DeclareLaunchArgument(
             'min_alto_cm',
-            default_value='5.0',
+            default_value='3.0',
             description='Alto mínimo del bounding box de maleza para ser considerada válida (cm)',
         ),
         DeclareLaunchArgument(
             'px_por_cm',
             default_value='16.0',
-            description='Factor de conversión píxeles por centímetro a 1280x720 (~16 px/cm -> 5 cm = 80 px)',
+            description='Factor de conversión píxeles por centímetro a 1280x720 (~16 px/cm)',
         ),
         DeclareLaunchArgument(
             'area_min_px',
-            default_value='500',
+            default_value='250',
             description='Área mínima de contorno (píxeles) para validar maleza',
         ),
         DeclareLaunchArgument(
-            'mostrar_ventana',
+            'bloquear_auto_exposicion',
             default_value='false',
-            description='Mostrar ventana OpenCV con trackbars de calibración (requiere monitor/DISPLAY)',
+            description='Bloquear auto-exposición V4L2 de la cámara RGB MAPIR (true/false)',
+        ),
+        DeclareLaunchArgument(
+            'gui',
+            default_value='true',
+            description='Mostrar ventana GUI de la cámara RGB MAPIR tras finalizar calibración de bomba',
         ),
         DeclareLaunchArgument(
             'log_calibracion',
             default_value='true',
-            description='Imprimir telemetría de calibración NIR (Fondo, P95, Umbral, Área) en consola',
+            description='Imprimir telemetría de detección RGB MAPIR en consola',
         ),
 
         # ---------------------------------------------------------------------
@@ -291,31 +303,36 @@ def generate_launch_description():
         ),
 
         # ---------------------------------------------------------------------
-        # Cámara MAPIR y detección calibrada de maleza NIR (sensado/integracion_mapir_bomba)
+        # Cámara RGB MAPIR Survey 2 y detección de maleza verde con panel QR
         # Se lanzan únicamente cuando usar_mapir:=true
         # ---------------------------------------------------------------------
         Node(
             package='sensado',
-            executable='mapir_driver',
-            name='mapir_driver',
-            parameters=[{'video_port': mapir_port}],
+            executable='rgb_mapir_driver',
+            name='rgb_mapir_driver',
+            parameters=[{
+                'video_port': mapir_port,
+                'bloquear_auto_exposicion': bloquear_auto_exposicion,
+            }],
             condition=IfCondition(usar_mapir),
             output='screen',
         ),
         Node(
             package='sensado',
-            executable='mapir_procesamiento_nir',
-            name='mapir_procesamiento_nir',
+            executable='rgb_mapir_calibracion',
+            name='rgb_mapir_calibracion',
             parameters=[{
-                'modo_umbral': modo_umbral,
-                'umbral_nir_min': umbral_nir_min,
-                'umbral_nir_fijo': umbral_nir_fijo,
-                'delta_contraste_fondo': delta_contraste_fondo,
+                'requiere_calibracion_panel': requiere_calibracion_panel,
+                'esperar_habilitacion_rutina': usar_bomba,
+                'umbral_verde': umbral_verde,
+                'factor_luz_pct': factor_luz_pct,
+                'roi_ancho_cm': roi_ancho_cm,
+                'roi_alto_cm': roi_alto_cm,
                 'min_ancho_cm': min_ancho_cm,
                 'min_alto_cm': min_alto_cm,
                 'px_por_cm': px_por_cm,
                 'area_min_px': area_min_px,
-                'mostrar_ventana': mostrar_ventana,
+                'gui': gui,
                 'log_calibracion': log_calibracion,
             }],
             condition=IfCondition(usar_mapir),
