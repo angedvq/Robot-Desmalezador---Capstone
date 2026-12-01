@@ -165,7 +165,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'tiempo_verificacion_maleza',
-            default_value='2.0',
+            default_value='8.0',
             description='Tiempo detenido frente al tronco verificando maleza con la cámara MAPIR (s)',
         ),
         DeclareLaunchArgument(

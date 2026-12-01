@@ -20,6 +20,7 @@ import time
 from collections import deque
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32
 from cv_bridge import CvBridge
@@ -203,7 +204,6 @@ class RgbMapirCalibracion(Node):
         self.log_calibracion = bool(self.get_parameter('log_calibracion').value)
         self.trackbars_creados = False
         self.nombre_win = "Deteccion RGB MAPIR (Panel QR + Umbral Verde Directo)"
-        self.nombre_win_mask = "Mascara Maleza"
 
         # Estado de calibración:
         # Si esperar_habilitacion_rutina=True, NO se habilita ni abre la GUI hasta que la rutina
@@ -224,7 +224,12 @@ class RgbMapirCalibracion(Node):
         self.historial_deteccion = deque(maxlen=self.ventana_frames)
 
         # Suscriptores y publicadores
-        self.sub = self.create_subscription(Image, '/image_raw', self.image_callback, 10)
+        qos_imagen = QoSProfile(
+            depth=1,
+            history=HistoryPolicy.KEEP_LAST,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        self.sub = self.create_subscription(Image, '/image_raw', self.image_callback, qos_imagen)
         self.sub_hab_cal = self.create_subscription(
             Bool, '/mapir/habilitar_calibracion', self._habilitar_cal_callback, 10
         )
@@ -233,7 +238,7 @@ class RgbMapirCalibracion(Node):
         self.pub_calibrado = self.create_publisher(Bool, '/mapir/calibrado', 10)
         self.pub_iniciar = self.create_publisher(Bool, '/rutina/iniciar_avance', 10)
         self.pub_lock_exp = self.create_publisher(Bool, '/mapir/bloquear_exposicion', 10)
-        self.pub_debug_img = self.create_publisher(Image, '/mapir/debug_image', 5)
+        self.pub_debug_img = self.create_publisher(Image, '/mapir/debug_image', 1)
         self.bridge = CvBridge()
 
         self.create_timer(0.20, self._publicar_estado_calibracion)
@@ -362,9 +367,7 @@ class RgbMapirCalibracion(Node):
         if self.trackbars_creados:
             return
         cv2.namedWindow(self.nombre_win, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.nombre_win, 1024, 620)
-        cv2.namedWindow(self.nombre_win_mask, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.nombre_win_mask, 480, 480)
+        cv2.resizeWindow(self.nombre_win, 480, 340)
 
         cv2.createTrackbar("Umbral Verde", self.nombre_win, self.umbral_verde, 150, lambda _x: None)
         cv2.createTrackbar("Factor Panel %", self.nombre_win, self.factor_luz_pct, 100, lambda _x: None)
@@ -642,8 +645,8 @@ class RgbMapirCalibracion(Node):
             self.pub_debug_img.publish(msg_dbg)
 
         if self.mostrar_ventana:
-            cv2.imshow(self.nombre_win_mask, mascara_limpia)
-            cv2.imshow(self.nombre_win, vista_debug)
+            vista_gui = cv2.resize(vista_debug, (480, 270), interpolation=cv2.INTER_LINEAR)
+            cv2.imshow(self.nombre_win, vista_gui)
             key = cv2.waitKey(1) & 0xFF
             if key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')) and self.calibracion_habilitada:
                 ya_estaba_calibrado = self.calibrado

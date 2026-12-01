@@ -12,6 +12,7 @@ Características principales:
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 from cv_bridge import CvBridge
@@ -45,7 +46,12 @@ class RgbMapirDriver(Node):
         )
         self.exposicion_fija = float(self.get_parameter('exposicion_fija').value)
 
-        self.publisher_ = self.create_publisher(Image, '/image_raw', 10)
+        qos_imagen = QoSProfile(
+            depth=1,
+            history=HistoryPolicy.KEEP_LAST,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        self.publisher_ = self.create_publisher(Image, '/image_raw', qos_imagen)
         self.sub_lock = self.create_subscription(
             Bool, '/mapir/bloquear_exposicion', self._bloquear_exposicion_callback, 10
         )
