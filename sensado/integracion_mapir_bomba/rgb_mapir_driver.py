@@ -27,8 +27,8 @@ class RgbMapirDriver(Node):
         # Parámetros configurables por launch o línea de comandos
         # ---------------------------------------------------------------------
         self.declare_parameter('video_port', 2)
-        self.declare_parameter('frame_width', 640)
-        self.declare_parameter('frame_height', 360)
+        self.declare_parameter('frame_width', 426)
+        self.declare_parameter('frame_height', 240)
         self.declare_parameter('fps', 15.0)
         self.declare_parameter('auto_detect_port', True)
         self.declare_parameter('bloquear_auto_exposicion', False)
