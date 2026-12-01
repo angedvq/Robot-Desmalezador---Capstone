@@ -101,7 +101,6 @@ _HTML_PAGE = """<!DOCTYPE html>
     </div>
     <canvas id="lidar_canvas" width="560" height="560"></canvas>
     <div class="legend">
-      <span><span class="dot" style="background:#94a3b8;"></span>Puntos LiDAR</span>
       <span><span class="dot" style="background:#00d9ff;"></span>Árbol próximo (lookahead)</span>
       <span><span class="dot" style="background:#facc15;"></span>Línea guía</span>
       <span><span class="dot" style="background:#fb923c;"></span>Lateral verificando</span>
@@ -186,9 +185,9 @@ function cambiarTab(nombre) {
   });
   const img = document.getElementById("mapir_stream");
   if (nombre === "mapir") {
-    if (!img.getAttribute("src")) img.src = "/stream?t=" + Date.now();
+    img.src = "/stream?t=" + Date.now();
   } else {
-    img.removeAttribute("src");
+    img.src = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
   }
   if (nombre === "lidar") {
     refrescarLidar();
@@ -241,15 +240,8 @@ function dibujarLidar(data) {
   ctx.closePath();
   ctx.fill();
 
-  const pts = data.points || [];
-  ctx.fillStyle = "#cbd5e1";
-  for (let i = 0; i < pts.length; i++) {
-    const [px, py] = toCanvas(pts[i][0], pts[i][1]);
-    ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
-  }
-
   const markers = data.markers || [];
-  let resumen = `Puntos: ${pts.length}`;
+  let resumen = `Marcadores: ${markers.length}`;
   if (data.dist_lateral !== null && data.dist_lateral !== undefined) {
     resumen += ` | Dist. lateral guía: ${Number(data.dist_lateral).toFixed(2)} m`;
   }
@@ -282,7 +274,7 @@ function dibujarLidar(data) {
     }
   }
   const info = document.getElementById("lidar_info");
-  info.className = pts.length > 0 ? "badge ok" : "badge warn";
+  info.className = markers.length > 0 ? "badge ok" : "badge warn";
   info.textContent = resumen;
 }
 
@@ -297,7 +289,7 @@ async function refrescarLidar() {
     lidarOcupado = false;
   }
 }
-setInterval(refrescarLidar, 250);
+setInterval(refrescarLidar, 180);
 
 async function refrescarEstado() {
   if (statusOcupado) return;
@@ -440,7 +432,7 @@ class WebGuiMapirServer:
                 elif self.path == "/status":
                     self._enviar_json(200, parent._get_status_cb())
                 elif self.path == "/lidar":
-                    datos = parent._get_lidar_cb() if parent._get_lidar_cb else {"points": [], "markers": [], "dist_lateral": None}
+                    datos = parent._get_lidar_cb() if parent._get_lidar_cb else {"markers": [], "dist_lateral": None}
                     self._enviar_json(200, datos)
                 elif self.path.startswith("/mapa.svg"):
                     svg_bytes = parent._get_svg_cb() if parent._get_svg_cb else None
@@ -453,7 +445,7 @@ class WebGuiMapirServer:
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(svg_bytes)
-                elif self.path == "/stream":
+                elif self.path.startswith("/stream"):
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                     self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")

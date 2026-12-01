@@ -25,7 +25,7 @@ from collections import deque
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image, LaserScan
+from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32, String
 from visualization_msgs.msg import MarkerArray
 from cv_bridge import CvBridge
@@ -305,7 +305,6 @@ class RgbMapirCalibracion(Node):
         self._ultimo_maleza = False
         self._ultimo_porcentaje = 0.0
         self._ultimo_area_px = 0.0
-        self._ultimo_scan = None
         self._ultimos_markers = []
         self._ultima_dist_lateral = None
         self._reporte_final = ""
@@ -349,7 +348,6 @@ class RgbMapirCalibracion(Node):
         self.create_timer(0.20, self._publicar_estado_calibracion)
 
         if self.usar_web_gui:
-            self.sub_scan = self.create_subscription(LaserScan, '/scan', self._scan_callback, qos_imagen)
             self.sub_markers = self.create_subscription(
                 MarkerArray, '/tree_markers', self._markers_callback, qos_imagen
             )
@@ -555,10 +553,6 @@ class RgbMapirCalibracion(Node):
         exg = (2.0 * g) - r - b
         return np.clip(exg, 0, 255).astype(np.uint8)
 
-    def _scan_callback(self, msg: LaserScan):
-        with self._lock_web:
-            self._ultimo_scan = msg
-
     def _markers_callback(self, msg: MarkerArray):
         with self._lock_web:
             self._ultimos_markers = list(msg.markers)
@@ -574,25 +568,8 @@ class RgbMapirCalibracion(Node):
 
     def _obtener_lidar_web(self) -> dict:
         with self._lock_web:
-            scan = self._ultimo_scan
             markers = list(self._ultimos_markers)
             dist_lat = self._ultima_dist_lateral
-
-        points = []
-        if scan is not None and scan.ranges:
-            ranges = np.asarray(scan.ranges, dtype=np.float32)
-            n = ranges.size
-            paso = max(1, n // 360)
-            ranges_sub = ranges[::paso]
-            rmin = max(0.10, float(scan.range_min))
-            rmax = min(6.0, float(scan.range_max))
-            valid = np.isfinite(ranges_sub) & (ranges_sub >= rmin) & (ranges_sub <= rmax)
-            if np.any(valid):
-                angs = float(scan.angle_min) + (np.arange(0, n, paso, dtype=np.float32)[valid] * float(scan.angle_increment))
-                rs = ranges_sub[valid]
-                xs = np.round(rs * np.cos(angs), 3).tolist()
-                ys = np.round(rs * np.sin(angs), 3).tolist()
-                points = [[x, y] for x, y in zip(xs, ys)]
 
         markers_json = []
         for m in markers:
@@ -615,7 +592,7 @@ class RgbMapirCalibracion(Node):
             }
             markers_json.append(item)
 
-        return {'points': points, 'markers': markers_json, 'dist_lateral': dist_lat}
+        return {'markers': markers_json, 'dist_lateral': dist_lat}
 
     def _obtener_mapa_svg_web(self):
         dir_abs = os.path.dirname(os.path.abspath(__file__))

@@ -1,8 +1,8 @@
-
 #!/usr/bin/env python3
 import os
 import math
 import json
+from collections import deque
 import time
 import rclpy
 import xml.etree.ElementTree as ET
@@ -10,23 +10,14 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from rclpy.node import Node
 from rclpy.time import Time
-from geometry_msgs.msg import PoseArray
+from geometry_msgs.msg import PoseArray, Twist
+from std_msgs.msg import Bool, Float32, Int32
 from tf2_ros import Buffer, TransformListener, TransformException
 
 
 def _detectar_carpeta_mapeo_fuente() -> str:
-    """
-    Devuelve la ruta de la carpeta sensado/mapeo en el código
-    fuente si existe, o el directorio del archivo actual.
-    """
-    dir_actual = os.path.dirname(os.path.abspath(__file__))
-
-    candidato_ws = os.path.expanduser('~/sensado/mapeo')
-
-    if os.path.isdir(candidato_ws):
-        return candidato_ws
-
-    return dir_actual
+    # Resuelve enlaces de colcon --symlink-install sin asumir un workspace.
+    return os.path.dirname(os.path.realpath(__file__))
 
 
 class GeneradorMapa(Node):
@@ -38,6 +29,9 @@ class GeneradorMapa(Node):
         # ============================================================
         self.declare_parameter('meta_arboles', 4)
         self.declare_parameter('distancia_minima', 0.45)
+        # Valores de bomba_funcional: launch (8 s) y navegación (0.3 s).
+        self.declare_parameter('tiempo_verificacion_maleza', 8.0)
+        self.declare_parameter('tiempo_estabilizacion_camara', 0.3)
         self.declare_parameter(
             'ruta_xml',
             os.path.join(
@@ -85,6 +79,24 @@ class GeneradorMapa(Node):
         # ============================================================
         self.t_inicio = time.monotonic()
         self.trayectoria = []
+        # Cada inspección conserva el índice espacial del tronco detectado.
+        self.maleza = {}
+        self.detecciones = deque(maxlen=256)
+        self.inspeccion = None
+        self.brazo_ocupado = False
+        self.stop_total = False
+        self.t_verificacion = float(self.get_parameter('tiempo_verificacion_maleza').value)
+        self.t_estabilizacion = float(self.get_parameter('tiempo_estabilizacion_camara').value)
+        if not 0.15 <= self.t_estabilizacion < self.t_verificacion:
+            raise ValueError('La ventana MAPIR debe superar el tiempo de estabilización.')
+
+        self.create_subscription(Bool, '/navegacion/stop_mov', self.stop_mov_callback, 10)
+        self.create_subscription(Bool, '/rutina/maleza_detectada', self.maleza_callback, 10)
+        self.create_subscription(Twist, '/cmd_vel', self.velocidad_callback, 10)
+        self.create_subscription(Bool, '/navegacion/stop', self.stop_callback, 10)
+        self.create_subscription(Float32, '/brazo_mm', self.brazo_callback, 10)
+        self.create_subscription(Int32, '/stm32/estado_brazo', self.estado_brazo_callback, 10)
+        self.create_timer(0.05, self.actualizar_inspeccion)
 
         self.ruta_json = os.path.join(
             os.path.dirname(self.ruta_xml),
@@ -93,6 +105,9 @@ class GeneradorMapa(Node):
 
         # Registrar posición cada 0.5 segundos
         self.create_timer(0.5, self.registrar_trayectoria)
+        # Una ejecución nueva no debe mezclar archivos de una prueba anterior.
+        self.guardar_xml()
+        self.guardar_trayectoria()
 
         self.get_logger().info(
             f'Generador de mapa IEEE 1873 iniciado '
@@ -108,9 +123,6 @@ class GeneradorMapa(Node):
         if not msg.poses:
             return
 
-        if len(self.arboles) >= self.meta_arboles:
-            return
-
         # Obtener la última transformación disponible
         # desde base_footprint hacia odom.
         try:
@@ -121,6 +133,7 @@ class GeneradorMapa(Node):
             )
 
         except TransformException as error:
+            self.detecciones.append((time.monotonic(), None))
             self.get_logger().warn(
                 f'Transformación TF no disponible: {error}',
                 throttle_duration_sec=5.0
@@ -152,36 +165,133 @@ class GeneradorMapa(Node):
             x = tx + (px * cos_yaw - py * sin_yaw)
             y = ty + (px * sin_yaw + py * cos_yaw)
 
-            # Comprobar si el árbol ya estaba registrado
-            repetido = False
-
-            for ax, ay in self.arboles:
-                distancia = math.hypot(x - ax, y - ay)
-
-                if distancia < self.distancia_minima:
-                    repetido = True
-                    break
-
-            if repetido:
+            if not (math.isfinite(x) and math.isfinite(y)):
                 continue
 
-            # Guardar solamente árboles nuevos
-            self.arboles.append((x, y))
-
-            self.get_logger().info(
-                f'Árbol {len(self.arboles)}/{self.meta_arboles} '
-                f'registrado en mapa: '
-                f'x={x:.3f} m, y={y:.3f} m'
-            )
-
-            self.guardar_xml()
-
-            if len(self.arboles) >= self.meta_arboles:
+            # Conservar la deduplicación espacial original. Incluso después
+            # de llegar a la meta, asociar detecciones a árboles existentes.
+            distancias = [math.hypot(x - ax, y - ay) for ax, ay in self.arboles]
+            candidatos = [i for i, d in enumerate(distancias, 1)
+                          if d < self.distancia_minima]
+            if len(candidatos) == 1:
+                indice = candidatos[0]
+            elif candidatos:
+                # Más de un tronco próximo: no asignar maleza a ciegas.
+                self.detecciones.append((time.monotonic(), None))
+                continue
+            elif len(self.arboles) < self.meta_arboles:
+                self.arboles.append((x, y))
+                indice = len(self.arboles)
                 self.get_logger().info(
-                    f'{len(self.arboles)}/{self.meta_arboles} '
-                    f'árboles registrados. Mapa completado.'
+                    f'Árbol {indice}/{self.meta_arboles} registrado: x={x:.3f}, y={y:.3f}'
                 )
-                break
+                self.guardar_xml()
+                self.guardar_trayectoria()
+            else:
+                self.detecciones.append((time.monotonic(), None))
+                continue
+
+            # Misma base temporal para LiDAR, stop_mov y MAPIR.
+            self.detecciones.append((time.monotonic(), indice))
+
+    # ================================================================
+    # MALEZA: ASOCIAR MAPIR AL TRONCO DE LA PARADA ACTUAL
+    # ================================================================
+    def stop_mov_callback(self, msg: Bool):
+        if not msg.data or self.stop_total or self.brazo_ocupado:
+            return
+        if self.inspeccion is not None:
+            return
+        # La rutina publica STOP_MOV al encontrar un tronco y al acabar
+        # el barrido. La segunda parada se excluye por el estado del brazo.
+        self.inspeccion = {
+            'inicio': time.monotonic(), 'indice': None,
+            'asociada': False, 'primera_muestra': None, 'ultima_muestra': None
+        }
+
+    def actualizar_inspeccion(self):
+        d = self.inspeccion
+        if d is None:
+            return
+        ahora = time.monotonic()
+        transcurrido = ahora - d['inicio']
+        # Pequeña espera: el orden de recepción entre tópicos puede variar.
+        if not d['asociada'] and transcurrido >= 0.15:
+            candidatos = {i for t, i in self.detecciones
+                          if d['inicio'] - 0.5 <= t <= d['inicio'] + 0.15}
+            if len(candidatos) != 1 or None in candidatos:
+                self.inspeccion = None
+                self.get_logger().warn('Parada sin asociación LiDAR única: maleza no verificada.')
+                return
+            d['indice'] = candidatos.pop()
+            d['asociada'] = True
+            # Una parada posterior no debe borrar un positivo ya registrado.
+            if self.maleza.get(d['indice']) is True:
+                self.inspeccion = None
+                return
+        if transcurrido >= self.t_verificacion:
+            self.cerrar_inspeccion(ahora, permitir_negativo=True)
+
+    def maleza_callback(self, msg: Bool):
+        self.actualizar_inspeccion()
+        d = self.inspeccion
+        if d is None or not d['asociada']:
+            return
+        ahora = time.monotonic()
+        transcurrido = ahora - d['inicio']
+        if not self.t_estabilizacion <= transcurrido <= self.t_verificacion:
+            return
+        if msg.data:
+            # Un positivo confirmado por MAPIR basta; no esperar al barrido.
+            self.maleza[d['indice']] = True
+            self.inspeccion = None
+            self.guardar_trayectoria()
+            return
+        if d['primera_muestra'] is None:
+            d['primera_muestra'] = ahora
+        d['ultima_muestra'] = ahora
+
+    def cerrar_inspeccion(self, ahora, permitir_negativo=False):
+        d = self.inspeccion
+        self.inspeccion = None
+        if d is None or not d['asociada'] or not permitir_negativo:
+            return
+        # No inferir ausencia de maleza si la inspección fue interrumpida
+        # o si no hubo muestras recientes de la cámara durante la ventana.
+        fin = d['inicio'] + self.t_verificacion
+        if (ahora >= fin - 0.1 and d['primera_muestra'] is not None
+                and d['ultima_muestra'] is not None
+                and d['ultima_muestra'] >= fin - 1.0
+                and d['primera_muestra'] <= d['inicio'] + self.t_estabilizacion + 1.0
+                and self.maleza.get(d['indice']) is not True):
+            self.maleza[d['indice']] = False
+            self.guardar_trayectoria()
+
+    def velocidad_callback(self, msg: Twist):
+        ahora = time.monotonic()
+        # Un cmd_vel anterior a STOP_MOV puede llegar ligeramente después.
+        if (self.inspeccion is not None and abs(msg.linear.x) >= 1e-4
+                and ahora - self.inspeccion['inicio'] >= 0.15):
+            self.cerrar_inspeccion(ahora, permitir_negativo=True)
+
+    def stop_callback(self, msg: Bool):
+        self.stop_total = bool(msg.data)
+        if self.stop_total:
+            self.cerrar_inspeccion(time.monotonic(), permitir_negativo=True)
+
+    def brazo_callback(self, msg: Float32):
+        if msg.data > 0.0:
+            self.brazo_ocupado = True
+            # Extender termina la inspección. Sin positivo recibido queda gris.
+            self.cerrar_inspeccion(time.monotonic())
+
+    def estado_brazo_callback(self, msg: Int32):
+        # 4: extendido; 3: retraído confirmado (puente STM32 existente).
+        if msg.data == 4:
+            self.brazo_ocupado = True
+            self.cerrar_inspeccion(time.monotonic())
+        elif msg.data == 3:
+            self.brazo_ocupado = False
 
     # ================================================================
     # 6. REGISTRAR LA TRAYECTORIA DEL ROBOT
@@ -221,6 +331,12 @@ class GeneradorMapa(Node):
 
         datos = {
             'marco': self.marco_mapa,
+            'fecha_creacion': self.fecha_creacion,
+            'arboles': [
+                {'id': i, 'x': round(x, 4), 'y': round(y, 4),
+                 'maleza': self.maleza.get(i)}
+                for i, (x, y) in enumerate(self.arboles, 1)
+            ],
             'trayectoria': self.trayectoria
         }
 
@@ -294,11 +410,13 @@ class GeneradorMapa(Node):
         arbol_xml = ET.ElementTree(raiz)
         ET.indent(arbol_xml, space='    ')
 
+        temporal = self.ruta_xml + ".tmp"
         arbol_xml.write(
-            self.ruta_xml,
+            temporal,
             encoding='utf-8',
             xml_declaration=True
         )
+        os.replace(temporal, self.ruta_xml)
 
         self.get_logger().info(
             f'Mapa guardado: {self.ruta_xml}'
