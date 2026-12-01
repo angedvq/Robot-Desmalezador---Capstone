@@ -19,13 +19,13 @@ class RealRutinaNavegacion(Node):
         # Declaración de parámetros 
         # ---------------------------------------------------------------------
         # Parámetros geométricos y de avance
-        self.declare_parameter('distancia_meta', 0.85)        # Distancia a la hilera (m)
+        self.declare_parameter('distancia_meta', 0.95)        # Distancia a la hilera (m)
         self.declare_parameter('distancia_frenado', 0.50)     # Umbral obstáculo TF-Mini (m)
         self.declare_parameter('velocidad_avance', 0.20)      # Velocidad lineal habitual (m/s)
-        self.declare_parameter('velocidad_correccion', 0.05)  # Velocidad reducida al corregir ángulos grandes (m/s)
+        self.declare_parameter('velocidad_correccion', 0.065)  # Velocidad reducida al corregir ángulos grandes (m/s)
 
         # Parámetros de corrección suave de rumbo PID (LiDAR + IMU)
-        self.declare_parameter('kp_rumbo', 55.0)              # Ganancia proporcional (grados por metro de error) kp=55
+        self.declare_parameter('kp_rumbo', 80.0)              # Ganancia proporcional (grados por metro de error) kp=55
         self.declare_parameter('ki_rumbo', 20.0)              # Ganancia integral para vencer offset IMU y fricción ki=20
         self.declare_parameter('kd_rumbo', 5.0)              # Ganancia derivativa (grados por m/s de variación de error) kd=15
         self.declare_parameter('min_grados_rumbo', 7.0)       # Ángulo mínimo efectivo para mover las 4 ruedas
@@ -36,10 +36,10 @@ class RealRutinaNavegacion(Node):
         self.declare_parameter('umbral_angulo_reanudar', 6.0) # Ángulo (<=) bajo el cual se considera corregido y vuelve a 0.20 m/s
 
         # Parámetros de la rutina de árboles, bomba y brazo
-        self.declare_parameter('usar_bomba', False)               # Si es False, solo hace barrido con brazo; si es True, calibra y activa bomba
+        self.declare_parameter('usar_bomba', True)               # Si es False, solo hace barrido con brazo; si es True, calibra y activa bomba
         self.declare_parameter('meta_arboles', 3)      
         self.declare_parameter('timeout_sin_arbol', 50.0)    
-        self.declare_parameter('tiempo_calibracion_bomba', 3.0)   # Tiempo inicial cebando la manguera con brazo extendido (s)
+        self.declare_parameter('tiempo_calibracion_bomba', 1.5)   # Tiempo inicial cebando la manguera con brazo extendido (s)
         self.declare_parameter('tiempo_barrido_brazo', 2.5)       # Tiempo avanzando con el brazo extendido haciendo barrido (s)
         self.declare_parameter('tiempo_delay_brazo', 1.5)         # Parámetro legado (no usado en modo barrido)
         self.declare_parameter('tiempo_brazo_extendido', 2.0)     # Respaldo / alias para duración con brazo extendido (s)

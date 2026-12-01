@@ -1,5 +1,30 @@
 # Robot Desmalezador - Capstone
 
+**=== Ejecución Rutina Completa ===**
+```
+ssh g4@{IP_RPi4} 
+cd ros2_ws/Robot-Desmalezador---Capstone
+colcon build --symlink-install
+source install/setup.bash
+ros2 launch sensado real_rutina.launch.py 
+```
+
+En caso de querer modificar temporalmente algun parámetro:
+```
+ros2 launch sensado real_rutina.launch.py meta_arboles:=3 tiempo_calibracion_bomba:=1.5 tiempo_barrido_brazo:=3.5 distancia_meta:=0.95
+```
+La lista de parametros configurables en terminal se encuentran en /launch/real_rutina_navegacion.launch.py
+
+**=== Panel de control web ===**
+En un navegador:
+{IP_RPi4}:8080
+
+IP_RPi4 red Nacho:
+10.96.239.128:8080
+
+IP_RPi4 red Lab:
+192.168.1.246:8080
+
 **=== Ejecución RPLidar A1 ===**
 
 **T1**

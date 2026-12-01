@@ -37,6 +37,7 @@ _HTML_PAGE = """<!DOCTYPE html>
   .b-start { background: #16a34a; color: #fff; }
   .b-recal { background: #d97706; color: #fff; }
   .b-load { background: #7c3aed; color: #fff; }
+  .b-down { background: #0f766e; color: #fff; }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid #2b303a; padding-bottom: 8px; flex-wrap: wrap; }
   .tab-btn { background: #1d2026; color: #9ca3af; padding: 8px 14px; border-radius: 6px; border: 1px solid #2b303a; cursor: pointer; font-weight: 600; font-size: 0.9rem; }
   .tab-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
@@ -70,6 +71,7 @@ _HTML_PAGE = """<!DOCTYPE html>
       <button class="b-start" onclick="accion('iniciar')">Guardar e Iniciar Avance</button>
       <button class="b-recal" onclick="accion('recalibrar')">Re-calibrar Panel QR</button>
       <button class="b-load" onclick="document.getElementById('file_json').click()">Cargar JSON</button>
+      <button class="b-down" onclick="window.location.href='/download_json'">Descargar JSON</button>
       <input id="file_json" type="file" accept=".json,application/json" style="display:none">
     </div>
     <div class="grid">
@@ -386,6 +388,7 @@ class WebGuiMapirServer:
         action_cb,
         get_lidar_cb=None,
         get_svg_cb=None,
+        get_json_cb=None,
         jpeg_quality: int = 70,
     ):
         self.port = int(port)
@@ -394,6 +397,7 @@ class WebGuiMapirServer:
         self._action_cb = action_cb
         self._get_lidar_cb = get_lidar_cb
         self._get_svg_cb = get_svg_cb
+        self._get_json_cb = get_json_cb
         self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
 
         self._cond = threading.Condition()
@@ -434,6 +438,15 @@ class WebGuiMapirServer:
                 elif self.path == "/lidar":
                     datos = parent._get_lidar_cb() if parent._get_lidar_cb else {"markers": [], "dist_lateral": None}
                     self._enviar_json(200, datos)
+                elif self.path.startswith("/download_json"):
+                    json_bytes = parent._get_json_cb() if parent._get_json_cb else b"{}"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Disposition", 'attachment; filename="parametros_rgb_mapir.json"')
+                    self.send_header("Content-Length", str(len(json_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(json_bytes)
                 elif self.path.startswith("/mapa.svg"):
                     svg_bytes = parent._get_svg_cb() if parent._get_svg_cb else None
                     if svg_bytes is None:

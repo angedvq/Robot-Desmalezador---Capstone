@@ -14,13 +14,13 @@ Características de sincronización con la bomba (`bomba_funcional`):
   `esperar_habilitacion_rutina` es `False` por defecto, por lo que abre la GUI inmediatamente.
 """
 
-import html
 import json
-import math
 import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
-import xml.etree.ElementTree as ET
 from collections import deque
 import rclpy
 from rclpy.node import Node
@@ -52,68 +52,6 @@ def _resolver_carpeta_parametros_mapir(ruta_modulo: str = None) -> str:
 RGB_CALIB_FILE_PATH = os.path.join(
     _resolver_carpeta_parametros_mapir(), 'parametros_rgb_mapir.json'
 )
-
-
-def _generar_svg_desde_xml(ruta_xml: str, ruta_svg: str):
-    """Genera `mapa_arboles.svg` desde `mapa_arboles.xml` y devuelve los bytes UTF-8 (o None)."""
-    try:
-        raiz = ET.parse(ruta_xml).getroot()
-        puntos = [
-            (float(e.attrib['x']), float(e.attrib['y']))
-            for e in raiz.iter()
-            if e.tag.split('}')[-1] == 'point' and 'x' in e.attrib and 'y' in e.attrib
-        ]
-        if not puntos:
-            return None
-
-        ancho, alto = 900, 540
-        margen = 80
-        min_x = min(x for x, _ in puntos) - 1.0
-        max_x = max(x for x, _ in puntos) + 1.0
-        min_y = min(y for _, y in puntos) - 1.0
-        max_y = max(y for _, y in puntos) + 1.0
-        escala = min((ancho - 2 * margen) / (max_x - min_x), (alto - 2 * margen) / (max_y - min_y))
-        centro_x = (min_x + max_x) / 2.0
-        centro_y = (min_y + max_y) / 2.0
-
-        def convertir(x, y):
-            return (ancho / 2.0 + (x - centro_x) * escala, alto / 2.0 - (y - centro_y) * escala)
-
-        svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{ancho}" height="{alto}" viewBox="0 0 {ancho} {alto}">']
-        svg += [
-            '<rect width="100%" height="100%" fill="#f8fafc"/>',
-            '<text x="45" y="42" font-family="Arial" font-size="25" font-weight="bold" fill="#132b42">Mapa de arboles</text>',
-            '<text x="45" y="66" font-family="Arial" font-size="14" fill="#52657a">Coordenadas detectadas por LiDAR - Marco odom - Unidades: m</text>',
-        ]
-        for x in range(math.floor(min_x), math.ceil(max_x) + 1):
-            sx, _ = convertir(x, centro_y)
-            svg.append(f'<line x1="{sx:.2f}" y1="100" x2="{sx:.2f}" y2="478" stroke="#dbe3ec" stroke-width="1"/>')
-            svg.append(f'<text x="{sx:.2f}" y="497" text-anchor="middle" font-family="Arial" font-size="12" fill="#597084">{x}</text>')
-        for y in range(math.floor(min_y), math.ceil(max_y) + 1):
-            _, sy = convertir(centro_x, y)
-            if 100 <= sy <= 478:
-                svg.append(f'<line x1="40" y1="{sy:.2f}" x2="855" y2="{sy:.2f}" stroke="#dbe3ec" stroke-width="1"/>')
-                svg.append(f'<text x="22" y="{sy+4:.2f}" text-anchor="middle" font-family="Arial" font-size="12" fill="#597084">{y}</text>')
-
-        for i, (x, y) in enumerate(puntos, 1):
-            sx, sy = convertir(x, y)
-            etiqueta = html.escape(f'Arbol {i}')
-            svg += [
-                f'<circle cx="{sx:.2f}" cy="{sy:.2f}" r="13" fill="#16835b" stroke="#075238" stroke-width="3"/>',
-                f'<text x="{sx:.2f}" y="{sy-24:.2f}" font-family="Arial" text-anchor="middle" font-size="14" font-weight="bold" fill="#173b30">{etiqueta}</text>',
-                f'<text x="{sx:.2f}" y="{sy+34:.2f}" font-family="Arial" text-anchor="middle" font-size="12" fill="#34485a">({x:.3f}, {y:.3f})</text>',
-            ]
-        svg += [
-            '<text x="450" y="528" text-anchor="middle" font-family="Arial" font-size="14" fill="#52657a">Eje X (m)</text>',
-            '<text x="882" y="290" text-anchor="middle" font-family="Arial" font-size="14" fill="#52657a" transform="rotate(-90, 882, 290)">Eje Y (m)</text>',
-            '</svg>',
-        ]
-        contenido = '\n'.join(svg).encode('utf-8')
-        with open(ruta_svg, 'wb') as f:
-            f.write(contenido)
-        return contenido
-    except Exception:
-        return None
 
 
 def detectar_panel_mapir_rgb(bgr: np.ndarray, vista_gui: np.ndarray = None):
@@ -364,6 +302,7 @@ class RgbMapirCalibracion(Node):
                 action_cb=self._encolar_accion_web,
                 get_lidar_cb=self._obtener_lidar_web,
                 get_svg_cb=self._obtener_mapa_svg_web,
+                get_json_cb=self._obtener_json_parametros_web,
             )
             url_web = self.web_server.iniciar()
             self.get_logger().info(f"[RGB MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
@@ -594,34 +533,72 @@ class RgbMapirCalibracion(Node):
 
         return {'markers': markers_json, 'dist_lateral': dist_lat}
 
+    def _obtener_json_parametros_web(self) -> bytes:
+        with self._lock_web:
+            datos = {
+                'umbral_verde': int(self.umbral_verde),
+                'factor_luz_pct': int(self.factor_luz_pct),
+                'roi_ancho_cm': round(float(self.roi_ancho_cm), 2),
+                'roi_alto_cm': round(float(self.roi_alto_cm), 2),
+                'min_ancho_cm': round(float(self.min_ancho_cm), 2),
+                'min_alto_cm': round(float(self.min_alto_cm), 2),
+                'area_min_px': int(self.area_min_px),
+                'gain_b': round(float(self.gain_b), 3),
+                'gain_r': round(float(self.gain_r), 3),
+                'i23': round(self.ultimo_i23, 1),
+                'i51': round(self.ultimo_i51, 1),
+                'i87': round(self.ultimo_i87, 1),
+            }
+        return json.dumps(datos, indent=2).encode('utf-8')
+
     def _obtener_mapa_svg_web(self):
         dir_abs = os.path.dirname(os.path.abspath(__file__))
         dir_real = os.path.dirname(os.path.realpath(__file__))
         candidatos = [
-            os.path.abspath(os.path.join(dir_abs, '..', 'mapeo')),
             os.path.abspath(os.path.join(dir_real, '..', 'mapeo')),
+            os.path.abspath(os.path.join(dir_abs, '..', 'mapeo')),
             os.path.expanduser('~/sensado/mapeo'),
         ]
         xmls = []
         svgs = []
+        ruta_vis = None
         for d in candidatos:
+            if ruta_vis is None:
+                pvis = os.path.join(d, 'visualizar_mapa.py')
+                if os.path.isfile(pvis):
+                    ruta_vis = os.path.realpath(pvis)
             pxml = os.path.join(d, 'mapa_arboles.xml')
             psvg = os.path.join(d, 'mapa_arboles.svg')
             if os.path.isfile(pxml):
-                xmls.append((os.path.getmtime(pxml), pxml, psvg))
+                xmls.append((os.path.getmtime(pxml), d, pxml, psvg))
             if os.path.isfile(psvg):
                 svgs.append((os.path.getmtime(psvg), psvg))
 
-        if xmls:
+        if xmls and ruta_vis is not None:
             xmls.sort(reverse=True)
-            mtime_xml, ruta_xml, ruta_svg = xmls[0]
-            if (not os.path.isfile(ruta_svg)) or (os.path.getmtime(ruta_svg) < mtime_xml):
-                generado = _generar_svg_desde_xml(ruta_xml, ruta_svg)
-                if generado is not None:
-                    return generado
-            if os.path.isfile(ruta_svg):
+            mtime_xml, dir_xml, ruta_xml, _ = xmls[0]
+            dir_vis = os.path.dirname(ruta_vis)
+            xml_vis = os.path.join(dir_vis, 'mapa_arboles.xml')
+            svg_vis = os.path.join(dir_vis, 'mapa_arboles.svg')
+
+            if os.path.realpath(dir_xml) != os.path.realpath(dir_vis):
                 try:
-                    with open(ruta_svg, 'rb') as f:
+                    shutil.copy2(ruta_xml, xml_vis)
+                    comp_src = os.path.join(dir_xml, 'mapa_complementario.json')
+                    if os.path.isfile(comp_src):
+                        shutil.copy2(comp_src, os.path.join(dir_vis, 'mapa_complementario.json'))
+                except OSError:
+                    pass
+
+            if (not os.path.isfile(svg_vis)) or (os.path.getmtime(svg_vis) < mtime_xml):
+                try:
+                    subprocess.run([sys.executable, ruta_vis], cwd=dir_vis, timeout=5, check=False)
+                except Exception:
+                    pass
+
+            if os.path.isfile(svg_vis):
+                try:
+                    with open(svg_vis, 'rb') as f:
                         return f.read()
                 except OSError:
                     pass

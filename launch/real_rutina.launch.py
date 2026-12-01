@@ -122,7 +122,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'velocidad_correccion',
-            default_value='0.05',
+            default_value='0.065',
             description='Velocidad reducida al corregir ángulos de rumbo grandes (m/s)',
         ),
         DeclareLaunchArgument(
@@ -142,7 +142,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'meta_arboles',
-            default_value='4',
+            default_value='3',
             description='Cantidad total de árboles a procesar antes de finalizar',
         ),
         DeclareLaunchArgument(
@@ -152,12 +152,12 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'tiempo_calibracion_bomba',
-            default_value='3.0',
+            default_value='1.5',
             description='Tiempo inicial con brazo extendido y bomba activa para llenar la manguera al encender (s)',
         ),
         DeclareLaunchArgument(
             'tiempo_barrido_brazo',
-            default_value='2.5',
+            default_value='3.0',
             description='Tiempo que el robot avanza con el brazo extendido realizando el barrido (s)',
         ),
         DeclareLaunchArgument(
