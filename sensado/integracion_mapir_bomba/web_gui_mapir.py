@@ -64,7 +64,7 @@ _HTML_PAGE = """<!DOCTYPE html>
   <div id="tab_mapir" class="tab-pane active">
     <div id="estado" class="badge wait">Conectando...</div>
     <div id="aviso" class="saved">Parámetros guardados en JSON</div>
-    <img src="/stream" alt="Stream RGB MAPIR">
+    <img id="mapir_stream" src="/stream" alt="Stream RGB MAPIR">
     <div class="btns">
       <button class="b-save" onclick="accion('guardar')">Guardar parámetros</button>
       <button class="b-start" onclick="accion('iniciar')">Guardar e Iniciar Avance</button>
@@ -175,6 +175,8 @@ document.getElementById("file_json").addEventListener("change", async (ev) => {
 
 let tabActual = "mapir";
 let reporteCargado = false;
+let lidarOcupado = false;
+let statusOcupado = false;
 
 function cambiarTab(nombre) {
   tabActual = nombre;
@@ -182,7 +184,15 @@ function cambiarTab(nombre) {
     document.getElementById("tab_" + t).classList.toggle("active", t === nombre);
     document.getElementById("tbtn_" + t).classList.toggle("active", t === nombre);
   });
-  if (nombre === "reporte") {
+  const img = document.getElementById("mapir_stream");
+  if (nombre === "mapir") {
+    if (!img.getAttribute("src")) img.src = "/stream?t=" + Date.now();
+  } else {
+    img.removeAttribute("src");
+  }
+  if (nombre === "lidar") {
+    refrescarLidar();
+  } else if (nombre === "reporte") {
     cargarMapaSvg();
   }
 }
@@ -277,16 +287,21 @@ function dibujarLidar(data) {
 }
 
 async function refrescarLidar() {
-  if (tabActual !== "lidar") return;
+  if (tabActual !== "lidar" || lidarOcupado) return;
+  lidarOcupado = true;
   try {
     const r = await fetch("/lidar");
     if (!r.ok) return;
     dibujarLidar(await r.json());
-  } catch (e) {}
+  } catch (e) {} finally {
+    lidarOcupado = false;
+  }
 }
-setInterval(refrescarLidar, 120);
+setInterval(refrescarLidar, 250);
 
 async function refrescarEstado() {
+  if (statusOcupado) return;
+  statusOcupado = true;
   try {
     const r = await fetch("/status");
     const d = await r.json();
@@ -330,7 +345,9 @@ async function refrescarEstado() {
         }
       });
     }
-  } catch (e) {}
+  } catch (e) {} finally {
+    statusOcupado = false;
+  }
 }
 setInterval(refrescarEstado, 400);
 refrescarEstado();

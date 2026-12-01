@@ -34,8 +34,23 @@ import numpy as np
 
 from sensado.integracion_mapir_bomba.web_gui_mapir import WebGuiMapirServer
 
+def _resolver_carpeta_parametros_mapir(ruta_modulo: str = None) -> str:
+    ruta_actual = os.path.dirname(os.path.realpath(ruta_modulo or __file__))
+    for marcador in (f"{os.sep}build{os.sep}", f"{os.sep}install{os.sep}"):
+        if marcador in ruta_actual:
+            ws_root = ruta_actual.split(marcador, 1)[0]
+            for rel in (
+                os.path.join('sensado', 'integracion_mapir_bomba'),
+                os.path.join('src', 'sensado', 'sensado', 'integracion_mapir_bomba'),
+            ):
+                cand = os.path.join(ws_root, rel)
+                if os.path.isdir(cand):
+                    return os.path.join(cand, 'parametros_mapir')
+    return os.path.join(ruta_actual, 'parametros_mapir')
+
+
 RGB_CALIB_FILE_PATH = os.path.join(
-    os.path.dirname(os.path.realpath(__file__)), 'parametros_mapir', 'parametros_rgb_mapir.json'
+    _resolver_carpeta_parametros_mapir(), 'parametros_rgb_mapir.json'
 )
 
 
@@ -565,17 +580,19 @@ class RgbMapirCalibracion(Node):
 
         points = []
         if scan is not None and scan.ranges:
-            n = len(scan.ranges)
-            paso = max(1, n // 400)
-            a0 = float(scan.angle_min)
-            da = float(scan.angle_increment)
+            ranges = np.asarray(scan.ranges, dtype=np.float32)
+            n = ranges.size
+            paso = max(1, n // 360)
+            ranges_sub = ranges[::paso]
             rmin = max(0.10, float(scan.range_min))
             rmax = min(6.0, float(scan.range_max))
-            for i in range(0, n, paso):
-                r = float(scan.ranges[i])
-                if math.isfinite(r) and rmin <= r <= rmax:
-                    ang = a0 + i * da
-                    points.append([round(r * math.cos(ang), 3), round(r * math.sin(ang), 3)])
+            valid = np.isfinite(ranges_sub) & (ranges_sub >= rmin) & (ranges_sub <= rmax)
+            if np.any(valid):
+                angs = float(scan.angle_min) + (np.arange(0, n, paso, dtype=np.float32)[valid] * float(scan.angle_increment))
+                rs = ranges_sub[valid]
+                xs = np.round(rs * np.cos(angs), 3).tolist()
+                ys = np.round(rs * np.sin(angs), 3).tolist()
+                points = [[x, y] for x, y in zip(xs, ys)]
 
         markers_json = []
         for m in markers:
