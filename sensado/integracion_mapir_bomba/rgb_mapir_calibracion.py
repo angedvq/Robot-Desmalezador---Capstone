@@ -146,7 +146,8 @@ class RgbMapirCalibracion(Node):
 
         # Región de Interés (ROI) física centrada
         self.declare_parameter('roi_ancho_cm', 18.0)
-        self.declare_parameter('roi_alto_cm', 10.0)
+        self.declare_parameter('roi_alto_cm', 16.0)
+        self.declare_parameter('roi_offset', 0.30)
 
         # Tamaño mínimo y área mínima de maleza
         self.declare_parameter('min_ancho_cm', 3.0)
@@ -173,6 +174,7 @@ class RgbMapirCalibracion(Node):
 
         self.roi_ancho_cm = float(self.get_parameter('roi_ancho_cm').value)
         self.roi_alto_cm = float(self.get_parameter('roi_alto_cm').value)
+        self.roi_offset = float(self.get_parameter('roi_offset').value)
         self.min_ancho_cm = float(self.get_parameter('min_ancho_cm').value)
         self.min_alto_cm = float(self.get_parameter('min_alto_cm').value)
         self.px_por_cm = max(1.0, float(self.get_parameter('px_por_cm').value))
@@ -506,10 +508,10 @@ class RgbMapirCalibracion(Node):
         roi_w_px = min(ancho, int(round(self.roi_ancho_cm * px_por_cm_efectivo)))
         roi_h_px = min(alto, int(round(self.roi_alto_cm * px_por_cm_efectivo)))
         cx = ancho // 2
-        cy = alto // 2
+        cy = int(round(alto * (0.5 + self.roi_offset)))
         x1 = max(0, cx - roi_w_px // 2)
         x2 = min(ancho, x1 + roi_w_px)
-        y1 = max(0, cy - roi_h_px // 2)
+        y1 = max(0, min(alto - roi_h_px, cy - roi_h_px // 2))
         y2 = min(alto, y1 + roi_h_px)
 
         bgr_roi = cv_image[y1:y2, x1:x2]

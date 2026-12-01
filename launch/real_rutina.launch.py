@@ -38,6 +38,7 @@ def generate_launch_description():
     factor_luz_pct = LaunchConfiguration('factor_luz_pct')
     roi_ancho_cm = LaunchConfiguration('roi_ancho_cm')
     roi_alto_cm = LaunchConfiguration('roi_alto_cm')
+    roi_offset = LaunchConfiguration('roi_offset')
     min_ancho_cm = LaunchConfiguration('min_ancho_cm')
     min_alto_cm = LaunchConfiguration('min_alto_cm')
     px_por_cm = LaunchConfiguration('px_por_cm')
@@ -209,13 +210,18 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'roi_ancho_cm',
-            default_value='18.0',
+            default_value='21.0',
             description='Ancho físico de la Región de Interés (ROI) centrada (cm)',
         ),
         DeclareLaunchArgument(
             'roi_alto_cm',
-            default_value='10.0',
+            default_value='25.0',
             description='Alto físico de la Región de Interés (ROI) centrada (cm)',
+        ),
+        DeclareLaunchArgument(
+            'roi_offset',
+            default_value='0.30',
+            description='Offset vertical (hacia abajo) del ROI',
         ),
         DeclareLaunchArgument(
             'min_ancho_cm',
@@ -328,6 +334,7 @@ def generate_launch_description():
                 'factor_luz_pct': factor_luz_pct,
                 'roi_ancho_cm': roi_ancho_cm,
                 'roi_alto_cm': roi_alto_cm,
+                'roi_offset': roi_offset,
                 'min_ancho_cm': min_ancho_cm,
                 'min_alto_cm': min_alto_cm,
                 'px_por_cm': px_por_cm,
