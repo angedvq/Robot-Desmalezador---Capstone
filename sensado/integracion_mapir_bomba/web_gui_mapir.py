@@ -36,6 +36,7 @@ _HTML_PAGE = """<!DOCTYPE html>
   .b-save { background: #2563eb; color: #fff; }
   .b-start { background: #16a34a; color: #fff; }
   .b-recal { background: #d97706; color: #fff; }
+  .b-load { background: #7c3aed; color: #fff; }
 </style>
 </head>
 <body>
@@ -48,6 +49,8 @@ _HTML_PAGE = """<!DOCTYPE html>
     <button class="b-save" onclick="accion('guardar')">Guardar parámetros</button>
     <button class="b-start" onclick="accion('iniciar')">Guardar e Iniciar Avance</button>
     <button class="b-recal" onclick="accion('recalibrar')">Re-calibrar Panel QR</button>
+    <button class="b-load" onclick="document.getElementById('file_json').click()">Cargar JSON</button>
+    <input id="file_json" type="file" accept=".json,application/json" style="display:none">
   </div>
   <div class="grid">
     <div class="card"><label>Umbral Verde <span id="v_umbral_verde">22</span></label>
@@ -90,6 +93,35 @@ function accion(nombre) {
   fetch("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({action:nombre})}).catch(()=>{});
 }
 
+let avisoLocalHasta = 0;
+document.getElementById("file_json").addEventListener("change", async (ev) => {
+  const input = ev.target;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("El archivo no contiene un objeto JSON válido");
+    }
+    data._archivo = file.name;
+    const resp = await fetch("/params", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(data),
+    });
+    if (!resp.ok) throw new Error("Error HTTP " + resp.status);
+    const av = document.getElementById("aviso");
+    av.textContent = "Parámetros cargados: " + file.name;
+    av.style.display = "block";
+    avisoLocalHasta = Date.now() + 2500;
+    await refrescarEstado();
+  } catch (err) {
+    alert("No se pudo cargar el JSON: " + err.message);
+  } finally {
+    input.value = "";
+  }
+});
+
 async function refrescarEstado() {
   try {
     const r = await fetch("/status");
@@ -105,7 +137,15 @@ async function refrescarEstado() {
       est.className = d.maleza ? "badge ok" : "badge warn";
       est.textContent = `MALEZA: ${d.maleza ? "SI" : "NO"} | Área: ${Math.round(d.area_px)} px (${d.porcentaje.toFixed(1)}%) | WB R:${d.gain_r.toFixed(2)} B:${d.gain_b.toFixed(2)}`;
     }
-    document.getElementById("aviso").style.display = d.aviso_guardado ? "block" : "none";
+    const av = document.getElementById("aviso");
+    if (d.aviso_guardado) {
+      av.textContent = "Parámetros guardados en JSON";
+      av.style.display = "block";
+    } else if (Date.now() < avisoLocalHasta) {
+      av.style.display = "block";
+    } else {
+      av.style.display = "none";
+    }
     if (!editando) {
       campos.forEach(c => {
         const el = document.getElementById(c);

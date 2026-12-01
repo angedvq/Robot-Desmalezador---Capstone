@@ -30,8 +30,8 @@ import numpy as np
 
 from sensado.integracion_mapir_bomba.web_gui_mapir import WebGuiMapirServer
 
-RGB_CALIB_FILE_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), '..', '..', 'parametros_rgb_mapir.json')
+RGB_CALIB_FILE_PATH = os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), 'parametros_mapir', 'parametros_rgb_mapir.json'
 )
 
 
@@ -162,8 +162,8 @@ class RgbMapirCalibracion(Node):
         self.declare_parameter('kernel_morfologico', 5)
 
         # Confirmación temporal
-        self.declare_parameter('ventana_frames', 5)
-        self.declare_parameter('frames_confirmacion', 3)
+        self.declare_parameter('ventana_frames', 8)
+        self.declare_parameter('frames_confirmacion', 5)
 
         # Visualización GUI ('web' = streaming MJPEG en navegador, 'opencv' = ventana X11)
         self.declare_parameter('gui', True)
@@ -480,19 +480,42 @@ class RgbMapirCalibracion(Node):
     def _actualizar_params_web(self, data: dict):
         with self._lock_web:
             if 'umbral_verde' in data:
-                self.umbral_verde = max(1, min(150, int(data['umbral_verde'])))
+                self.umbral_verde = max(1, min(200, int(round(float(data['umbral_verde'])))))
             if 'factor_luz_pct' in data:
-                self.factor_luz_pct = max(5, min(100, int(data['factor_luz_pct'])))
+                self.factor_luz_pct = max(5, min(100, int(round(float(data['factor_luz_pct'])))))
             if 'roi_ancho_cm' in data:
-                self.roi_ancho_cm = float(max(5, min(45, int(data['roi_ancho_cm']))))
+                self.roi_ancho_cm = float(np.clip(float(data['roi_ancho_cm']), 5.0, 45.0))
             if 'roi_alto_cm' in data:
-                self.roi_alto_cm = float(max(5, min(45, int(data['roi_alto_cm']))))
+                self.roi_alto_cm = float(np.clip(float(data['roi_alto_cm']), 5.0, 45.0))
             if 'min_maleza_mm' in data:
-                mm = max(10, min(100, int(data['min_maleza_mm'])))
-                self.min_ancho_cm = float(mm) / 10.0
-                self.min_alto_cm = float(mm) / 10.0
+                mm = max(10.0, min(100.0, float(data['min_maleza_mm'])))
+                self.min_ancho_cm = mm / 10.0
+                self.min_alto_cm = mm / 10.0
+            else:
+                if 'min_ancho_cm' in data:
+                    self.min_ancho_cm = float(np.clip(float(data['min_ancho_cm']), 0.5, 10.0))
+                if 'min_alto_cm' in data:
+                    self.min_alto_cm = float(np.clip(float(data['min_alto_cm']), 0.5, 10.0))
             if 'area_min_px' in data:
-                self.area_min_px = max(50, min(4000, int(data['area_min_px'])))
+                self.area_min_px = max(50, min(4000, int(round(float(data['area_min_px'])))))
+            if 'gain_b' in data:
+                self.gain_b = float(np.clip(float(data['gain_b']), 0.4, 2.5))
+            if 'gain_r' in data:
+                self.gain_r = float(np.clip(float(data['gain_r']), 0.4, 2.5))
+            if 'i23' in data:
+                self.ultimo_i23 = float(data['i23'])
+            if 'i51' in data:
+                self.ultimo_i51 = float(data['i51'])
+            if 'i87' in data:
+                self.ultimo_i87 = float(data['i87'])
+
+        archivo = data.get('_archivo')
+        if archivo:
+            self.get_logger().info(
+                f"[RGB MAPIR Web GUI] Parámetros cargados desde '{archivo}': "
+                f"Umbral={self.umbral_verde}, WB(R={self.gain_r:.2f},B={self.gain_b:.2f}), "
+                f"ROI={self.roi_ancho_cm:.1f}x{self.roi_alto_cm:.1f}cm, AreaMin={self.area_min_px}px"
+            )
 
     def _encolar_accion_web(self, accion: str):
         with self._lock_web:
