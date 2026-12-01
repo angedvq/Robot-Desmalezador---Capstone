@@ -18,3 +18,4 @@ __pycache__/
 AGENTS.md
 *.pdf
 *.txt
+.antigravityignore

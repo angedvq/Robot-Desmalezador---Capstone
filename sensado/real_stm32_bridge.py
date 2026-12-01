@@ -66,6 +66,8 @@ class RealSTM32Bridge(Node):
         self.ultimo_rumbo = 0.0
         self.ultimo_cmd = 0.0
         self.bomba_encendida = False
+        self.brazo_extendido_confirmado = False
+        self.retrayendo_brazo = False
         self.stop_solicitado = False
         self.en_movimiento = False
         self.primer_arranque = True
@@ -82,6 +84,7 @@ class RealSTM32Bridge(Node):
         # Suscriptores 
         self.create_subscription(Twist, '/cmd_vel', self.recibir_velocidad, 10)
         self.create_subscription(Bool, '/navegacion/stop', self.recibir_stop, 10)
+        self.create_subscription(Bool, '/navegacion/stop_mov', self.recibir_stop_mov, 10)
         self.create_subscription(Float32, '/navegacion/corregir_grados', self.recibir_correccion, 10)
         self.create_subscription(Bool, '/bomba', self.recibir_bomba, 10)
         self.create_subscription(Float32, '/brazo_mm', self.recibir_brazo, 10)
@@ -100,8 +103,36 @@ class RealSTM32Bridge(Node):
     # =========================================================================
     def recibir_velocidad(self, msg: Twist):
         """Actualiza la velocidad lineal de referencia recibida en /cmd_vel."""
-        self.velocidad = float(msg.linear.x)
+        nueva_vel = float(msg.linear.x)
+        cambio_vel = abs(nueva_vel - self.velocidad) >= 0.01
+        self.velocidad = nueva_vel
         self.ultimo_cmd = time.monotonic()
+
+        # Si recibe velocidad 0.0 mientras estaba en movimiento, encolar STOP_MOV inmediatamente
+        if abs(nueva_vel) < 1e-4 and self.en_movimiento:
+            self._detener_movimiento_ruedas()
+        # Si ya está en movimiento y la rutina cambia de régimen de velocidad
+        # (ej. 0.20 m/s <-> 0.05 m/s durante corrección de ángulo grande),
+        # encolar SET_VEL de inmediato para no esperar a que se vacíe la cola de SET_HEADING.
+        elif self.en_movimiento and not self.stop_solicitado and abs(nueva_vel) >= 1e-4 and cambio_vel:
+            self.pendientes.appendleft((SET_VEL, self.velocidad))
+
+    def _detener_movimiento_ruedas(self):
+        """Encola STOP_MOV + STOP_TRACKING + RESET_TRACKING al frente para frenar las ruedas de inmediato."""
+        self.velocidad = 0.0
+        self.en_movimiento = False
+        self.ultimo_rumbo = 0.0
+        ordenes_mov = (SET_VEL, SET_HEADING, START_TRACKING, START_MOV)
+        self.pendientes = deque(cmd for cmd in self.pendientes if cmd[0] not in ordenes_mov)
+        self.pendientes.appendleft((RESET_TRACKING, 0.0))
+        self.pendientes.appendleft((STOP_TRACKING, 0.0))
+        self.pendientes.appendleft((STOP_MOV, 0.0))
+
+    def recibir_stop_mov(self, msg: Bool):
+        """Recibe orden explícita /navegacion/stop_mov para enviar STOP_MOV (Orden 11) a la STM32."""
+        self.ultimo_cmd = time.monotonic()
+        if bool(msg.data):
+            self._detener_movimiento_ruedas()
 
     def recibir_stop(self, msg: Bool):
         """Recibe bandera de parada total /navegacion/stop"""
@@ -112,6 +143,7 @@ class RealSTM32Bridge(Node):
         if nuevo_stop and not self.stop_solicitado:
             self.velocidad = 0.0
             self.en_movimiento = False
+            self.bomba_encendida = False
             self.pendientes.clear()
             self.pendientes.appendleft((STOP_ALL, 0.0))
 
@@ -128,10 +160,27 @@ class RealSTM32Bridge(Node):
             self.pendientes.append((SET_HEADING, self.ultimo_rumbo))
 
     def recibir_bomba(self, msg: Bool):
-        """Enciende o apaga la bomba (falta implementar la MAPIR)"""
-        self.bomba_encendida = bool(msg.data)
+        """
+        Enciende (START_BOMBA = 7) o apaga (STOP_BOMBA = 8) la bomba.
+        Por seguridad (y en concordancia con bomba.c de la STM32 donde se exige screw_mm > 390 mm),
+        solo permite encender la bomba si la STM32 ya confirmó que el brazo está totalmente extendido (código 4).
+        """
+        solicita_encender = bool(msg.data)
         self.ultimo_cmd = time.monotonic()
-        self.pendientes.append((START_BOMBA if self.bomba_encendida else STOP_BOMBA, 0.0))
+
+        if solicita_encender:
+            if not self.brazo_extendido_confirmado:
+                self.get_logger().warn(
+                    "[BOMBA] Solicitud de encender bomba rechazada: el brazo NO está confirmado como extendido (código 4)."
+                )
+                return
+            self.bomba_encendida = True
+            self.pendientes.append((START_BOMBA, 0.0))
+            self.get_logger().info("Orden bomba añadida: ENCENDER (START_Bomba = 7)")
+        else:
+            self.bomba_encendida = False
+            self.pendientes.append((STOP_BOMBA, 0.0))
+            self.get_logger().info("Orden bomba añadida: APAGAR (STOP_Bomba = 8)")
 
     def recibir_brazo(self, msg: Float32):
         """
@@ -143,10 +192,24 @@ class RealSTM32Bridge(Node):
         self.ultimo_cmd = time.monotonic()
         desplazamiento_mm = float(msg.data)
 
+        # Si el brazo se va a retraer o detener, invalida inmediatamente el estado de brazo extendido
+        # y asegura que la bomba quede apagada antes de retraer
+        if desplazamiento_mm <= 1e-3:
+            self.brazo_extendido_confirmado = False
+            if self.bomba_encendida:
+                self.bomba_encendida = False
+                self.pendientes.append((STOP_BOMBA, 0.0))
+
         # Si el valor de extension del brazo se acerca a 0, abortar movimiento
         if abs(desplazamiento_mm) < 1e-3:
+            self.retrayendo_brazo = False
             self.pendientes.append((STOP_STEPPER, 0.0))
         else:
+            if desplazamiento_mm > 0.0:
+                self.brazo_extendido_confirmado = False
+                self.retrayendo_brazo = False
+            else:
+                self.retrayendo_brazo = True
             desplazamiento_cm = desplazamiento_mm / 10.0
             self.pendientes.append((MOVE_STEPPER, desplazamiento_cm))
             accion = "EXTENDER" if desplazamiento_cm > 0.0 else "RETRAER"
@@ -176,6 +239,17 @@ class RealSTM32Bridge(Node):
             print(b0,b1)
             if (b0 ^ 0xA5) == b1 and b0 in MENSAJES_STM32:
                 if b0 in (BRAZO_RETRAIDO, BRAZO_EXTENDIDO):
+                    if b0 == BRAZO_EXTENDIDO:
+                        self.brazo_extendido_confirmado = True
+                        self.retrayendo_brazo = False
+                    elif b0 == BRAZO_RETRAIDO:
+                        # Ignorar códigos 3 (BRAZO_RETRAIDO) falsos por vibración si no se ordenó retraer
+                        if not self.retrayendo_brazo:
+                            del self.rx_buf[:2]
+                            continue
+                        self.brazo_extendido_confirmado = False
+                        self.bomba_encendida = False
+                        self.retrayendo_brazo = False
                     self.get_logger().info(
                         f"[STM32 -> RPi] Mensaje ({b0}): {MENSAJES_STM32[b0]}"
                     )
@@ -221,15 +295,7 @@ class RealSTM32Bridge(Node):
         # ---------------------------------------------------------------------
         elif abs(self.velocidad) < 1e-4:
             if self.en_movimiento:
-                self.en_movimiento = False
-                self.ultimo_rumbo = 0.0
-
-                # Eliminar órdenes de avance pendientes pero conservar órdenes de brazo/bomba
-                ordenes_mov = (SET_VEL, SET_HEADING, START_TRACKING, START_MOV)
-                self.pendientes = deque(cmd for cmd in self.pendientes if cmd[0] not in ordenes_mov)
-                self.pendientes.appendleft((RESET_TRACKING, 0.0))
-                self.pendientes.appendleft((STOP_TRACKING, 0.0))
-                self.pendientes.appendleft((STOP_MOV, 0.0))
+                self._detener_movimiento_ruedas()
 
             # Si hay órdenes en cola las enviamos; si la cola está vacía, mantenemos STOP_Mov
             orden, valor = (self.pendientes.popleft() if self.pendientes else (STOP_MOV, 0.0))
