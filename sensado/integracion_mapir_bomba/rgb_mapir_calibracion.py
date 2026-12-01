@@ -62,7 +62,7 @@ def detectar_panel_mapir_rgb(bgr: np.ndarray, vista_gui: np.ndarray = None):
     ancho_qr = float(np.linalg.norm(u))
     alto_qr = float(np.linalg.norm(v))
 
-    if ancho_qr < 40.0 or alto_qr < 40.0:
+    if ancho_qr < 25.0 or alto_qr < 25.0:
         return False, None
 
     if vista_gui is not None:
@@ -367,7 +367,7 @@ class RgbMapirCalibracion(Node):
         if self.trackbars_creados:
             return
         cv2.namedWindow(self.nombre_win, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.nombre_win, 480, 340)
+        cv2.resizeWindow(self.nombre_win, 360, 260)
 
         cv2.createTrackbar("Umbral Verde", self.nombre_win, self.umbral_verde, 150, lambda _x: None)
         cv2.createTrackbar("Factor Panel %", self.nombre_win, self.factor_luz_pct, 100, lambda _x: None)
@@ -506,7 +506,11 @@ class RgbMapirCalibracion(Node):
         # =====================================================================
         # ETAPA 2: Lógica directa de `procesamiento_nir.py` sobre el Índice Verde
         # =====================================================================
-        px_por_cm_efectivo = self.px_por_cm * (float(ancho) / 1280.0)
+        escala_res = float(ancho) / 1280.0
+        px_por_cm_efectivo = self.px_por_cm * escala_res
+        area_min_efectiva = max(15.0, float(self.area_min_px) * (escala_res ** 2))
+        min_px_ruido = max(4, int(round(8.0 * escala_res)))
+        area_naranja_min = max(10.0, 80.0 * (escala_res ** 2))
 
         roi_w_px = min(ancho, int(round(self.roi_ancho_cm * px_por_cm_efectivo)))
         roi_h_px = min(alto, int(round(self.roi_alto_cm * px_por_cm_efectivo)))
@@ -549,7 +553,7 @@ class RgbMapirCalibracion(Node):
         for contorno in contornos:
             area = cv2.contourArea(contorno)
             bx, by, bw, bh = cv2.boundingRect(contorno)
-            if bw < 8 or bh < 8:
+            if bw < min_px_ruido or bh < min_px_ruido:
                 continue
 
             ancho_cm = bw / px_por_cm_efectivo
@@ -557,7 +561,7 @@ class RgbMapirCalibracion(Node):
             gx, gy = x1 + bx, y1 + by
 
             cumple_bbox_minimo = (bw >= min_ancho_px) and (bh >= min_alto_px)
-            cumple_area = self.area_min_px < area < area_max_permitida
+            cumple_area = area_min_efectiva < area < area_max_permitida
 
             if cumple_bbox_minimo and cumple_area:
                 area_maleza_total += area
@@ -573,7 +577,7 @@ class RgbMapirCalibracion(Node):
                     (0, 255, 0),
                     2,
                 )
-            elif area >= 80:
+            elif area >= area_naranja_min:
                 cv2.rectangle(vista_debug, (gx, gy), (gx + bw, gy + bh), (0, 140, 255), 1)
                 cv2.putText(
                     vista_debug,
@@ -645,7 +649,7 @@ class RgbMapirCalibracion(Node):
             self.pub_debug_img.publish(msg_dbg)
 
         if self.mostrar_ventana:
-            vista_gui = cv2.resize(vista_debug, (480, 270), interpolation=cv2.INTER_LINEAR)
+            vista_gui = cv2.resize(vista_debug, (320, 180), interpolation=cv2.INTER_LINEAR)
             cv2.imshow(self.nombre_win, vista_gui)
             key = cv2.waitKey(1) & 0xFF
             if key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')) and self.calibracion_habilitada:

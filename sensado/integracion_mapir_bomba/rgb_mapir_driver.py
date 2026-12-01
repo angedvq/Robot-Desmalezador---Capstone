@@ -27,8 +27,8 @@ class RgbMapirDriver(Node):
         # Parámetros configurables por launch o línea de comandos
         # ---------------------------------------------------------------------
         self.declare_parameter('video_port', 2)
-        self.declare_parameter('frame_width', 1280)
-        self.declare_parameter('frame_height', 720)
+        self.declare_parameter('frame_width', 640)
+        self.declare_parameter('frame_height', 360)
         self.declare_parameter('fps', 15.0)
         self.declare_parameter('auto_detect_port', True)
         self.declare_parameter('bloquear_auto_exposicion', False)
@@ -154,7 +154,7 @@ class RgbMapirDriver(Node):
                 alto_real = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 self.get_logger().info(
                     f"Cámara MAPIR Survey 2 RGB conectada en /dev/video{idx} "
-                    f"({ancho_real}x{alto_real} @ {self.fps:.1f} FPS) | "
+                    f"({ancho_real}x{alto_real} -> salida {self.frame_width}x{self.frame_height} @ {self.fps:.1f} FPS) | "
                     f"Bloqueo auto-exposición: {'ACTIVO' if self.bloquear_auto_exposicion else 'DESACTIVADO (libre)'}"
                 )
                 return True
@@ -181,6 +181,11 @@ class RgbMapirDriver(Node):
                 and self.frames_capturados == 20
             ):
                 self._aplicar_bloqueo_exposicion(motivo="estabilización inicial de 20 frames")
+
+            if frame.shape[1] != self.frame_width or frame.shape[0] != self.frame_height:
+                frame = cv2.resize(
+                    frame, (self.frame_width, self.frame_height), interpolation=cv2.INTER_LINEAR
+                )
 
             msg = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
             msg.header.stamp = self.get_clock().now().to_msg()
