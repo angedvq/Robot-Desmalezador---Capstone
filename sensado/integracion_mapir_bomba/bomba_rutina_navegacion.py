@@ -32,7 +32,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseArray
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, Float32, Int32
+from std_msgs.msg import Bool, Float32, Int32, String
 
 STM32_BRAZO_RETRAIDO = 3   # Código enviado por la STM32 cuando el brazo terminó de retraerse
 STM32_BRAZO_EXTENDIDO = 4  # Código enviado por la STM32 cuando el brazo terminó de extenderse
@@ -126,6 +126,7 @@ class BombaRutinaNavegacion(Node):
         self.brazo_pub = self.create_publisher(Float32, '/brazo_mm', 10)
         self.bomba_pub = self.create_publisher(Bool, '/bomba', 10)
         self.hab_cal_mapir_pub = self.create_publisher(Bool, '/mapir/habilitar_calibracion', 10)
+        self.reporte_pub = self.create_publisher(String, '/rutina/reporte_final', 10)
 
         # ---------------------------------------------------------------------
         # Suscriptores de percepción (LiDAR, TF-Mini, MAPIR) y STM32
@@ -506,6 +507,9 @@ class BombaRutinaNavegacion(Node):
                 "============================================================"
             )
             self.get_logger().info(reporte)
+            msg_rep = String()
+            msg_rep.data = reporte
+            self.reporte_pub.publish(msg_rep)
 
     def _actualizar_y_publicar_rumbo(self, now: float, permitir_correccion_lateral: bool):
         """
@@ -662,7 +666,7 @@ class BombaRutinaNavegacion(Node):
         if self.estado_actual == 'FINALIZADO':
             self.detener_todo_emergencia()
             self.ciclos_cierre += 1
-            if self.ciclos_cierre >= 4:
+            if self.ciclos_cierre >= 30:
                 self.control_timer.cancel()
                 raise SystemExit(0)
             return

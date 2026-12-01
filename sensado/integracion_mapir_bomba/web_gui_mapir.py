@@ -37,34 +37,85 @@ _HTML_PAGE = """<!DOCTYPE html>
   .b-start { background: #16a34a; color: #fff; }
   .b-recal { background: #d97706; color: #fff; }
   .b-load { background: #7c3aed; color: #fff; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid #2b303a; padding-bottom: 8px; flex-wrap: wrap; }
+  .tab-btn { background: #1d2026; color: #9ca3af; padding: 8px 14px; border-radius: 6px; border: 1px solid #2b303a; cursor: pointer; font-weight: 600; font-size: 0.9rem; }
+  .tab-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .tab-btn.ready { border-color: #16a34a; color: #9cf2b4; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .lidar-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  #lidar_canvas { width: 100%; max-width: 560px; aspect-ratio: 1 / 1; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.82rem; color: #cbd5e1; margin-top: 8px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  pre#reporte_texto { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 0.88rem; line-height: 1.4; color: #e2e8f0; white-space: pre-wrap; }
+  #mapa_svg_wrap { background: #f8fafc; border: 1px solid #30363d; border-radius: 6px; padding: 8px; margin-top: 10px; overflow-x: auto; }
+  #mapa_svg_wrap svg { width: 100%; height: auto; display: block; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h2>MAPIR Survey 2 RGB — Vista en Vivo</h2>
-  <div id="estado" class="badge wait">Conectando...</div>
-  <div id="aviso" class="saved">Parámetros guardados en JSON</div>
-  <img src="/stream" alt="Stream RGB MAPIR">
-  <div class="btns">
-    <button class="b-save" onclick="accion('guardar')">Guardar parámetros</button>
-    <button class="b-start" onclick="accion('iniciar')">Guardar e Iniciar Avance</button>
-    <button class="b-recal" onclick="accion('recalibrar')">Re-calibrar Panel QR</button>
-    <button class="b-load" onclick="document.getElementById('file_json').click()">Cargar JSON</button>
-    <input id="file_json" type="file" accept=".json,application/json" style="display:none">
+  <h2>Robot Desmalezador — Panel Web</h2>
+  <div class="tabs">
+    <button id="tbtn_mapir" class="tab-btn active" onclick="cambiarTab('mapir')">1. MAPIR en Vivo</button>
+    <button id="tbtn_lidar" class="tab-btn" onclick="cambiarTab('lidar')">2. LiDAR / Troncos</button>
+    <button id="tbtn_reporte" class="tab-btn" onclick="cambiarTab('reporte')">3. Reporte y Mapa</button>
   </div>
-  <div class="grid">
-    <div class="card"><label>Umbral Verde <span id="v_umbral_verde">22</span></label>
-      <input id="umbral_verde" type="range" min="1" max="150" value="22"></div>
-    <div class="card"><label>Factor Panel % <span id="v_factor_luz_pct">25</span></label>
-      <input id="factor_luz_pct" type="range" min="5" max="100" value="25"></div>
-    <div class="card"><label>ROI Ancho (cm) <span id="v_roi_ancho_cm">18</span></label>
-      <input id="roi_ancho_cm" type="range" min="5" max="45" value="18"></div>
-    <div class="card"><label>ROI Alto (cm) <span id="v_roi_alto_cm">16</span></label>
-      <input id="roi_alto_cm" type="range" min="5" max="45" value="16"></div>
-    <div class="card"><label>Min Maleza (mm) <span id="v_min_maleza_mm">30</span></label>
-      <input id="min_maleza_mm" type="range" min="10" max="100" value="30"></div>
-    <div class="card"><label>Área Mín (px) <span id="v_area_min_px">250</span></label>
-      <input id="area_min_px" type="range" min="50" max="4000" step="10" value="250"></div>
+
+  <div id="tab_mapir" class="tab-pane active">
+    <div id="estado" class="badge wait">Conectando...</div>
+    <div id="aviso" class="saved">Parámetros guardados en JSON</div>
+    <img src="/stream" alt="Stream RGB MAPIR">
+    <div class="btns">
+      <button class="b-save" onclick="accion('guardar')">Guardar parámetros</button>
+      <button class="b-start" onclick="accion('iniciar')">Guardar e Iniciar Avance</button>
+      <button class="b-recal" onclick="accion('recalibrar')">Re-calibrar Panel QR</button>
+      <button class="b-load" onclick="document.getElementById('file_json').click()">Cargar JSON</button>
+      <input id="file_json" type="file" accept=".json,application/json" style="display:none">
+    </div>
+    <div class="grid">
+      <div class="card"><label>Umbral Verde <span id="v_umbral_verde">22</span></label>
+        <input id="umbral_verde" type="range" min="1" max="150" value="22"></div>
+      <div class="card"><label>Factor Panel % <span id="v_factor_luz_pct">25</span></label>
+        <input id="factor_luz_pct" type="range" min="5" max="100" value="25"></div>
+      <div class="card"><label>ROI Ancho (cm) <span id="v_roi_ancho_cm">18</span></label>
+        <input id="roi_ancho_cm" type="range" min="5" max="45" value="18"></div>
+      <div class="card"><label>ROI Alto (cm) <span id="v_roi_alto_cm">16</span></label>
+        <input id="roi_alto_cm" type="range" min="5" max="45" value="16"></div>
+      <div class="card"><label>Min Maleza (mm) <span id="v_min_maleza_mm">30</span></label>
+        <input id="min_maleza_mm" type="range" min="10" max="100" value="30"></div>
+      <div class="card"><label>Área Mín (px) <span id="v_area_min_px">250</span></label>
+        <input id="area_min_px" type="range" min="50" max="4000" step="10" value="250"></div>
+    </div>
+  </div>
+
+  <div id="tab_lidar" class="tab-pane">
+    <div class="lidar-bar">
+      <div id="lidar_info" class="badge wait" style="margin:0;">Esperando datos de /scan...</div>
+      <label style="margin:0;gap:6px;align-items:center;">Rango:
+        <select id="lidar_rango" style="background:#1d2026;color:#eaeef2;border:1px solid #30363d;padding:4px 8px;border-radius:4px;">
+          <option value="2.5">2.5 m</option>
+          <option value="4.0" selected>4.0 m</option>
+          <option value="6.0">6.0 m</option>
+        </select>
+      </label>
+    </div>
+    <canvas id="lidar_canvas" width="560" height="560"></canvas>
+    <div class="legend">
+      <span><span class="dot" style="background:#94a3b8;"></span>Puntos LiDAR</span>
+      <span><span class="dot" style="background:#00d9ff;"></span>Árbol próximo (lookahead)</span>
+      <span><span class="dot" style="background:#facc15;"></span>Línea guía</span>
+      <span><span class="dot" style="background:#fb923c;"></span>Lateral verificando</span>
+      <span><span class="dot" style="background:#22c55e;"></span>Lateral confirmado</span>
+    </div>
+  </div>
+
+  <div id="tab_reporte" class="tab-pane">
+    <div class="lidar-bar">
+      <span id="reporte_badge" class="badge wait" style="margin:0;">Esperando término de la rutina...</span>
+      <button class="b-save" onclick="cargarMapaSvg()">Refrescar mapa</button>
+    </div>
+    <pre id="reporte_texto">La rutina aún está en curso. El reporte aparecerá aquí al finalizar.</pre>
+    <div id="mapa_svg_wrap"><em>Aún no hay mapa generado (mapa_arboles.svg).</em></div>
   </div>
 </div>
 <script>
@@ -122,6 +173,119 @@ document.getElementById("file_json").addEventListener("change", async (ev) => {
   }
 });
 
+let tabActual = "mapir";
+let reporteCargado = false;
+
+function cambiarTab(nombre) {
+  tabActual = nombre;
+  ["mapir","lidar","reporte"].forEach(t => {
+    document.getElementById("tab_" + t).classList.toggle("active", t === nombre);
+    document.getElementById("tbtn_" + t).classList.toggle("active", t === nombre);
+  });
+  if (nombre === "reporte") {
+    cargarMapaSvg();
+  }
+}
+
+async function cargarMapaSvg() {
+  try {
+    const r = await fetch("/mapa.svg?t=" + Date.now());
+    if (!r.ok) return;
+    const svgText = await r.text();
+    if (svgText.includes("<svg")) {
+      document.getElementById("mapa_svg_wrap").innerHTML = svgText;
+    }
+  } catch (e) {}
+}
+
+function dibujarLidar(data) {
+  const canvas = document.getElementById("lidar_canvas");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const rangoM = Number(document.getElementById("lidar_rango").value) || 4.0;
+  const esc = (Math.min(W, H) * 0.46) / rangoM;
+  const toCanvas = (lx, ly) => [cx + ly * esc, cy + lx * esc];
+
+  ctx.fillStyle = "#0d1117";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1;
+  for (let r = 0.5; r <= rangoM + 0.01; r += 0.5) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * esc, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0, cy); ctx.lineTo(W, cy);
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, H);
+  ctx.stroke();
+
+  // Robot en el centro mirando hacia arriba
+  ctx.fillStyle = "#38bdf8";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 10);
+  ctx.lineTo(cx - 7, cy + 7);
+  ctx.lineTo(cx + 7, cy + 7);
+  ctx.closePath();
+  ctx.fill();
+
+  const pts = data.points || [];
+  ctx.fillStyle = "#cbd5e1";
+  for (let i = 0; i < pts.length; i++) {
+    const [px, py] = toCanvas(pts[i][0], pts[i][1]);
+    ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+  }
+
+  const markers = data.markers || [];
+  let resumen = `Puntos: ${pts.length}`;
+  if (data.dist_lateral !== null && data.dist_lateral !== undefined) {
+    resumen += ` | Dist. lateral guía: ${Number(data.dist_lateral).toFixed(2)} m`;
+  }
+  for (const m of markers) {
+    const rgba = `rgba(${Math.round(m.r*255)},${Math.round(m.g*255)},${Math.round(m.b*255)},${Math.max(0.25, m.a)})`;
+    if (m.type === 4 && m.points && m.points.length >= 2) {
+      ctx.strokeStyle = rgba;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      m.points.forEach((p, idx) => {
+        const [x, y] = toCanvas(p[0], p[1]);
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    } else if (m.type === 3) {
+      const [x, y] = toCanvas(m.x, m.y);
+      const rad = Math.max(6, (m.sx * 0.5) * esc);
+      ctx.fillStyle = rgba;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (m.type === 9 && m.text) {
+      const [x, y] = toCanvas(m.x, m.y);
+      ctx.fillStyle = rgba;
+      ctx.font = "12px system-ui, sans-serif";
+      ctx.fillText(m.text, x + 8, y - 8);
+    }
+  }
+  const info = document.getElementById("lidar_info");
+  info.className = pts.length > 0 ? "badge ok" : "badge warn";
+  info.textContent = resumen;
+}
+
+async function refrescarLidar() {
+  if (tabActual !== "lidar") return;
+  try {
+    const r = await fetch("/lidar");
+    if (!r.ok) return;
+    dibujarLidar(await r.json());
+  } catch (e) {}
+}
+setInterval(refrescarLidar, 120);
+
 async function refrescarEstado() {
   try {
     const r = await fetch("/status");
@@ -146,6 +310,17 @@ async function refrescarEstado() {
     } else {
       av.style.display = "none";
     }
+    if (d.reporte_final && !reporteCargado) {
+      reporteCargado = true;
+      document.getElementById("reporte_texto").textContent = d.reporte_final.trim();
+      const rb = document.getElementById("reporte_badge");
+      rb.className = "badge ok";
+      rb.textContent = "Rutina finalizada";
+      const btn = document.getElementById("tbtn_reporte");
+      btn.classList.add("ready");
+      btn.textContent = "3. Reporte y Mapa ●";
+      cargarMapaSvg();
+    }
     if (!editando) {
       campos.forEach(c => {
         const el = document.getElementById(c);
@@ -157,7 +332,7 @@ async function refrescarEstado() {
     }
   } catch (e) {}
 }
-setInterval(refrescarEstado, 600);
+setInterval(refrescarEstado, 400);
 refrescarEstado();
 </script>
 </body>
@@ -194,11 +369,22 @@ class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
 class WebGuiMapirServer:
     """Servidor HTTP MJPEG + API JSON para calibrar la cámara MAPIR desde un navegador."""
 
-    def __init__(self, port: int, get_status_cb, update_params_cb, action_cb, jpeg_quality: int = 70):
+    def __init__(
+        self,
+        port: int,
+        get_status_cb,
+        update_params_cb,
+        action_cb,
+        get_lidar_cb=None,
+        get_svg_cb=None,
+        jpeg_quality: int = 70,
+    ):
         self.port = int(port)
         self._get_status_cb = get_status_cb
         self._update_params_cb = update_params_cb
         self._action_cb = action_cb
+        self._get_lidar_cb = get_lidar_cb
+        self._get_svg_cb = get_svg_cb
         self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
 
         self._cond = threading.Condition()
@@ -236,6 +422,20 @@ class WebGuiMapirServer:
                     self.wfile.write(body)
                 elif self.path == "/status":
                     self._enviar_json(200, parent._get_status_cb())
+                elif self.path == "/lidar":
+                    datos = parent._get_lidar_cb() if parent._get_lidar_cb else {"points": [], "markers": [], "dist_lateral": None}
+                    self._enviar_json(200, datos)
+                elif self.path.startswith("/mapa.svg"):
+                    svg_bytes = parent._get_svg_cb() if parent._get_svg_cb else None
+                    if svg_bytes is None:
+                        self.send_error(404)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(svg_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(svg_bytes)
                 elif self.path == "/stream":
                     self.send_response(200)
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")

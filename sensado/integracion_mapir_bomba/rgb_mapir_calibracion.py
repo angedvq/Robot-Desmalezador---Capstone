@@ -14,16 +14,20 @@ Características de sincronización con la bomba (`bomba_funcional`):
   `esperar_habilitacion_rutina` es `False` por defecto, por lo que abre la GUI inmediatamente.
 """
 
+import html
 import json
+import math
 import os
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections import deque
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image
-from std_msgs.msg import Bool, Float32
+from sensor_msgs.msg import Image, LaserScan
+from std_msgs.msg import Bool, Float32, String
+from visualization_msgs.msg import MarkerArray
 from cv_bridge import CvBridge
 import cv2
 import numpy as np
@@ -33,6 +37,68 @@ from sensado.integracion_mapir_bomba.web_gui_mapir import WebGuiMapirServer
 RGB_CALIB_FILE_PATH = os.path.join(
     os.path.dirname(os.path.realpath(__file__)), 'parametros_mapir', 'parametros_rgb_mapir.json'
 )
+
+
+def _generar_svg_desde_xml(ruta_xml: str, ruta_svg: str):
+    """Genera `mapa_arboles.svg` desde `mapa_arboles.xml` y devuelve los bytes UTF-8 (o None)."""
+    try:
+        raiz = ET.parse(ruta_xml).getroot()
+        puntos = [
+            (float(e.attrib['x']), float(e.attrib['y']))
+            for e in raiz.iter()
+            if e.tag.split('}')[-1] == 'point' and 'x' in e.attrib and 'y' in e.attrib
+        ]
+        if not puntos:
+            return None
+
+        ancho, alto = 900, 540
+        margen = 80
+        min_x = min(x for x, _ in puntos) - 1.0
+        max_x = max(x for x, _ in puntos) + 1.0
+        min_y = min(y for _, y in puntos) - 1.0
+        max_y = max(y for _, y in puntos) + 1.0
+        escala = min((ancho - 2 * margen) / (max_x - min_x), (alto - 2 * margen) / (max_y - min_y))
+        centro_x = (min_x + max_x) / 2.0
+        centro_y = (min_y + max_y) / 2.0
+
+        def convertir(x, y):
+            return (ancho / 2.0 + (x - centro_x) * escala, alto / 2.0 - (y - centro_y) * escala)
+
+        svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{ancho}" height="{alto}" viewBox="0 0 {ancho} {alto}">']
+        svg += [
+            '<rect width="100%" height="100%" fill="#f8fafc"/>',
+            '<text x="45" y="42" font-family="Arial" font-size="25" font-weight="bold" fill="#132b42">Mapa de arboles</text>',
+            '<text x="45" y="66" font-family="Arial" font-size="14" fill="#52657a">Coordenadas detectadas por LiDAR - Marco odom - Unidades: m</text>',
+        ]
+        for x in range(math.floor(min_x), math.ceil(max_x) + 1):
+            sx, _ = convertir(x, centro_y)
+            svg.append(f'<line x1="{sx:.2f}" y1="100" x2="{sx:.2f}" y2="478" stroke="#dbe3ec" stroke-width="1"/>')
+            svg.append(f'<text x="{sx:.2f}" y="497" text-anchor="middle" font-family="Arial" font-size="12" fill="#597084">{x}</text>')
+        for y in range(math.floor(min_y), math.ceil(max_y) + 1):
+            _, sy = convertir(centro_x, y)
+            if 100 <= sy <= 478:
+                svg.append(f'<line x1="40" y1="{sy:.2f}" x2="855" y2="{sy:.2f}" stroke="#dbe3ec" stroke-width="1"/>')
+                svg.append(f'<text x="22" y="{sy+4:.2f}" text-anchor="middle" font-family="Arial" font-size="12" fill="#597084">{y}</text>')
+
+        for i, (x, y) in enumerate(puntos, 1):
+            sx, sy = convertir(x, y)
+            etiqueta = html.escape(f'Arbol {i}')
+            svg += [
+                f'<circle cx="{sx:.2f}" cy="{sy:.2f}" r="13" fill="#16835b" stroke="#075238" stroke-width="3"/>',
+                f'<text x="{sx:.2f}" y="{sy-24:.2f}" font-family="Arial" text-anchor="middle" font-size="14" font-weight="bold" fill="#173b30">{etiqueta}</text>',
+                f'<text x="{sx:.2f}" y="{sy+34:.2f}" font-family="Arial" text-anchor="middle" font-size="12" fill="#34485a">({x:.3f}, {y:.3f})</text>',
+            ]
+        svg += [
+            '<text x="450" y="528" text-anchor="middle" font-family="Arial" font-size="14" fill="#52657a">Eje X (m)</text>',
+            '<text x="882" y="290" text-anchor="middle" font-family="Arial" font-size="14" fill="#52657a" transform="rotate(-90, 882, 290)">Eje Y (m)</text>',
+            '</svg>',
+        ]
+        contenido = '\n'.join(svg).encode('utf-8')
+        with open(ruta_svg, 'wb') as f:
+            f.write(contenido)
+        return contenido
+    except Exception:
+        return None
 
 
 def detectar_panel_mapir_rgb(bgr: np.ndarray, vista_gui: np.ndarray = None):
@@ -224,6 +290,10 @@ class RgbMapirCalibracion(Node):
         self._ultimo_maleza = False
         self._ultimo_porcentaje = 0.0
         self._ultimo_area_px = 0.0
+        self._ultimo_scan = None
+        self._ultimos_markers = []
+        self._ultima_dist_lateral = None
+        self._reporte_final = ""
 
         # Estado de calibración:
         # Si esperar_habilitacion_rutina=True, NO se habilita ni abre la GUI hasta que la rutina
@@ -264,11 +334,23 @@ class RgbMapirCalibracion(Node):
         self.create_timer(0.20, self._publicar_estado_calibracion)
 
         if self.usar_web_gui:
+            self.sub_scan = self.create_subscription(LaserScan, '/scan', self._scan_callback, qos_imagen)
+            self.sub_markers = self.create_subscription(
+                MarkerArray, '/tree_markers', self._markers_callback, qos_imagen
+            )
+            self.sub_dist_lat = self.create_subscription(
+                Float32, '/lidar/distancia_tronco_lateral', self._dist_lateral_callback, 10
+            )
+            self.sub_reporte = self.create_subscription(
+                String, '/rutina/reporte_final', self._reporte_final_callback, 10
+            )
             self.web_server = WebGuiMapirServer(
                 port=self.web_port,
                 get_status_cb=self._obtener_estado_web,
                 update_params_cb=self._actualizar_params_web,
                 action_cb=self._encolar_accion_web,
+                get_lidar_cb=self._obtener_lidar_web,
+                get_svg_cb=self._obtener_mapa_svg_web,
             )
             url_web = self.web_server.iniciar()
             self.get_logger().info(f"[RGB MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
@@ -458,6 +540,107 @@ class RgbMapirCalibracion(Node):
         exg = (2.0 * g) - r - b
         return np.clip(exg, 0, 255).astype(np.uint8)
 
+    def _scan_callback(self, msg: LaserScan):
+        with self._lock_web:
+            self._ultimo_scan = msg
+
+    def _markers_callback(self, msg: MarkerArray):
+        with self._lock_web:
+            self._ultimos_markers = list(msg.markers)
+
+    def _dist_lateral_callback(self, msg: Float32):
+        with self._lock_web:
+            self._ultima_dist_lateral = float(msg.data)
+
+    def _reporte_final_callback(self, msg: String):
+        with self._lock_web:
+            self._reporte_final = str(msg.data)
+        self._obtener_mapa_svg_web()
+
+    def _obtener_lidar_web(self) -> dict:
+        with self._lock_web:
+            scan = self._ultimo_scan
+            markers = list(self._ultimos_markers)
+            dist_lat = self._ultima_dist_lateral
+
+        points = []
+        if scan is not None and scan.ranges:
+            n = len(scan.ranges)
+            paso = max(1, n // 400)
+            a0 = float(scan.angle_min)
+            da = float(scan.angle_increment)
+            rmin = max(0.10, float(scan.range_min))
+            rmax = min(6.0, float(scan.range_max))
+            for i in range(0, n, paso):
+                r = float(scan.ranges[i])
+                if math.isfinite(r) and rmin <= r <= rmax:
+                    ang = a0 + i * da
+                    points.append([round(r * math.cos(ang), 3), round(r * math.sin(ang), 3)])
+
+        markers_json = []
+        for m in markers:
+            if m.action == 3:  # DELETEALL
+                continue
+            item = {
+                'ns': str(m.ns),
+                'id': int(m.id),
+                'type': int(m.type),
+                'x': round(float(m.pose.position.x), 3),
+                'y': round(float(m.pose.position.y), 3),
+                'sx': round(float(m.scale.x), 3),
+                'sy': round(float(m.scale.y), 3),
+                'r': round(float(m.color.r), 2),
+                'g': round(float(m.color.g), 2),
+                'b': round(float(m.color.b), 2),
+                'a': round(float(m.color.a), 2),
+                'text': str(m.text),
+                'points': [[round(float(p.x), 3), round(float(p.y), 3)] for p in m.points],
+            }
+            markers_json.append(item)
+
+        return {'points': points, 'markers': markers_json, 'dist_lateral': dist_lat}
+
+    def _obtener_mapa_svg_web(self):
+        dir_abs = os.path.dirname(os.path.abspath(__file__))
+        dir_real = os.path.dirname(os.path.realpath(__file__))
+        candidatos = [
+            os.path.abspath(os.path.join(dir_abs, '..', 'mapeo')),
+            os.path.abspath(os.path.join(dir_real, '..', 'mapeo')),
+            os.path.expanduser('~/sensado/mapeo'),
+        ]
+        xmls = []
+        svgs = []
+        for d in candidatos:
+            pxml = os.path.join(d, 'mapa_arboles.xml')
+            psvg = os.path.join(d, 'mapa_arboles.svg')
+            if os.path.isfile(pxml):
+                xmls.append((os.path.getmtime(pxml), pxml, psvg))
+            if os.path.isfile(psvg):
+                svgs.append((os.path.getmtime(psvg), psvg))
+
+        if xmls:
+            xmls.sort(reverse=True)
+            mtime_xml, ruta_xml, ruta_svg = xmls[0]
+            if (not os.path.isfile(ruta_svg)) or (os.path.getmtime(ruta_svg) < mtime_xml):
+                generado = _generar_svg_desde_xml(ruta_xml, ruta_svg)
+                if generado is not None:
+                    return generado
+            if os.path.isfile(ruta_svg):
+                try:
+                    with open(ruta_svg, 'rb') as f:
+                        return f.read()
+                except OSError:
+                    pass
+
+        if svgs:
+            svgs.sort(reverse=True)
+            try:
+                with open(svgs[0][1], 'rb') as f:
+                    return f.read()
+            except OSError:
+                pass
+        return None
+
     def _obtener_estado_web(self) -> dict:
         with self._lock_web:
             return {
@@ -475,6 +658,7 @@ class RgbMapirCalibracion(Node):
                 'roi_alto_cm': int(round(self.roi_alto_cm)),
                 'min_maleza_mm': int(round(self.min_ancho_cm * 10.0)),
                 'area_min_px': int(self.area_min_px),
+                'reporte_final': self._reporte_final,
             }
 
     def _actualizar_params_web(self, data: dict):
