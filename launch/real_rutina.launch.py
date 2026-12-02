@@ -6,6 +6,7 @@ from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -17,7 +18,13 @@ def generate_launch_description():
     distancia_frenado = LaunchConfiguration('distancia_frenado')
     velocidad_avance = LaunchConfiguration('velocidad_avance')
     velocidad_correccion = LaunchConfiguration('velocidad_correccion')
-    kd_rumbo = LaunchConfiguration('kd_rumbo')
+    kp = LaunchConfiguration('kp')
+    ki = LaunchConfiguration('ki')
+    kd = LaunchConfiguration('kd')
+    min_grados_rumbo = LaunchConfiguration('min_grados_rumbo')
+    max_grados_rumbo = LaunchConfiguration('max_grados_rumbo')
+    slew_rate_deg = LaunchConfiguration('slew_rate_deg')
+    alpha_dist = LaunchConfiguration('alpha_dist')
     umbral_angulo_lento = LaunchConfiguration('umbral_angulo_lento')
     umbral_angulo_reanudar = LaunchConfiguration('umbral_angulo_reanudar')
     meta_arboles = LaunchConfiguration('meta_arboles')
@@ -65,9 +72,15 @@ def generate_launch_description():
             'distancia_frenado': distancia_frenado,
             'velocidad_avance': velocidad_avance,
             'velocidad_correccion': velocidad_correccion,
-            'kd_rumbo': kd_rumbo,
-            'umbral_angulo_lento': umbral_angulo_lento,
-            'umbral_angulo_reanudar': umbral_angulo_reanudar,
+            'kp_rumbo': ParameterValue(kp, value_type=float),
+            'ki_rumbo': ParameterValue(ki, value_type=float),
+            'kd_rumbo': ParameterValue(kd, value_type=float),
+            'min_grados_rumbo': ParameterValue(min_grados_rumbo, value_type=float),
+            'max_grados_rumbo': ParameterValue(max_grados_rumbo, value_type=float),
+            'slew_rate_deg_s': ParameterValue(slew_rate_deg, value_type=float),
+            'alpha_dist': ParameterValue(alpha_dist, value_type=float),
+            'umbral_angulo_lento': ParameterValue(umbral_angulo_lento, value_type=float),
+            'umbral_angulo_reanudar': ParameterValue(umbral_angulo_reanudar, value_type=float),
             'meta_arboles': meta_arboles,
             'timeout_sin_arbol': timeout_sin_arbol,
             'tiempo_calibracion_bomba': tiempo_calibracion_bomba,
@@ -126,9 +139,39 @@ def generate_launch_description():
             description='Velocidad reducida al corregir ángulos de rumbo grandes (m/s)',
         ),
         DeclareLaunchArgument(
-            'kd_rumbo',
+            'kp',
+            default_value='30.0',
+            description='Ganancia proporcional del control PID de rumbo (grados por metro de error)',
+        ),
+        DeclareLaunchArgument(
+            'ki',
+            default_value='5.0',
+            description='Ganancia integral del control PID de rumbo (grados por metro-segundo acumulado)',
+        ),
+        DeclareLaunchArgument(
+            'kd',
             default_value='5.0',
             description='Ganancia derivativa del control PID de rumbo (grados por m/s de variación de error)',
+        ),
+        DeclareLaunchArgument(
+            'min_grados_rumbo',
+            default_value='7.0',
+            description='Ángulo mínimo efectivo de giro para vencer la fricción de las 4 ruedas (grados)',
+        ),
+        DeclareLaunchArgument(
+            'max_grados_rumbo',
+            default_value='30.0',
+            description='Ángulo máximo permitido para la corrección de rumbo (grados)',
+        ),
+        DeclareLaunchArgument(
+            'slew_rate_deg',
+            default_value='15.0',
+            description='Rampa máxima de cambio del ángulo de rumbo (grados/s)',
+        ),
+        DeclareLaunchArgument(
+            'alpha_dist',
+            default_value='0.40',
+            description='Factor del filtro exponencial aplicado a la distancia lateral al tronco (0.0 a 1.0)',
         ),
         DeclareLaunchArgument(
             'umbral_angulo_lento',
