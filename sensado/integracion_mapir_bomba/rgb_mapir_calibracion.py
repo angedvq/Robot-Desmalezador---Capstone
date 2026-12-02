@@ -295,6 +295,15 @@ class RgbMapirCalibracion(Node):
             self.sub_reporte = self.create_subscription(
                 String, '/rutina/reporte_final', self._reporte_final_callback, 10
             )
+            # [EXPERIMENTAL] Valores del PID de rumbo (último dato) y ajuste kp/ki/kd desde la web
+            self._pid_ultimo = None
+            self._pid_ts = 0.0
+            self._pid_ganancias_pendientes = None
+            self.sub_pid_debug = self.create_subscription(
+                String, '/navegacion/pid_debug', self._pid_debug_callback, 10
+            )
+            self.pub_pid_ganancias = self.create_publisher(String, '/navegacion/pid_ganancias', 10)
+            self.create_timer(0.10, self._publicar_pid_ganancias_pendientes)
             self.web_server = WebGuiMapirServer(
                 port=self.web_port,
                 get_status_cb=self._obtener_estado_web,
@@ -303,6 +312,7 @@ class RgbMapirCalibracion(Node):
                 get_lidar_cb=self._obtener_lidar_web,
                 get_svg_cb=self._obtener_mapa_svg_web,
                 get_json_cb=self._obtener_json_parametros_web,
+                set_pid_cb=self._recibir_pid_ganancias_web,
             )
             url_web = self.web_server.iniciar()
             self.get_logger().info(f"[RGB MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
@@ -531,7 +541,55 @@ class RgbMapirCalibracion(Node):
             }
             markers_json.append(item)
 
-        return {'markers': markers_json, 'dist_lateral': dist_lat}
+        # [EXPERIMENTAL] NaN (sin tronco guía) no es JSON válido para el navegador -> null
+        if dist_lat is not None and not np.isfinite(dist_lat):
+            dist_lat = None
+
+        with self._lock_web:
+            pid = self._pid_ultimo
+            pid_edad = (time.time() - self._pid_ts) if self._pid_ts > 0 else None
+
+        return {'markers': markers_json, 'dist_lateral': dist_lat, 'pid': pid, 'pid_edad_s': pid_edad}
+
+    def _pid_debug_callback(self, msg: String):
+        """[EXPERIMENTAL] Guarda el último dato del PID de rumbo publicado por la rutina."""
+        try:
+            datos = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(datos, dict):
+            return
+        resumen = {k: datos.get(k) for k in ('p', 'i', 'd', 'enviado', 'estado', 'gan', 'gan_inicial')}
+        with self._lock_web:
+            self._pid_ultimo = resumen
+            self._pid_ts = time.time()
+
+    def _recibir_pid_ganancias_web(self, data: dict):
+        """[EXPERIMENTAL] Guarda las ganancias pedidas desde la web (las publica el timer del nodo)."""
+        if not isinstance(data, dict):
+            return
+        limpio = {}
+        if data.get('reset'):
+            limpio['reset'] = True
+        else:
+            for k in ('kp', 'ki', 'kd'):
+                if k in data:
+                    try:
+                        limpio[k] = float(data[k])
+                    except (TypeError, ValueError):
+                        pass
+        if limpio:
+            with self._lock_web:
+                self._pid_ganancias_pendientes = limpio
+
+    def _publicar_pid_ganancias_pendientes(self):
+        with self._lock_web:
+            pendientes = self._pid_ganancias_pendientes
+            self._pid_ganancias_pendientes = None
+        if pendientes:
+            msg = String()
+            msg.data = json.dumps(pendientes)
+            self.pub_pid_ganancias.publish(msg)
 
     def _obtener_json_parametros_web(self) -> bytes:
         with self._lock_web:

@@ -108,6 +108,26 @@ _HTML_PAGE = """<!DOCTYPE html>
       <span><span class="dot" style="background:#fb923c;"></span>Lateral verificando</span>
       <span><span class="dot" style="background:#22c55e;"></span>Lateral confirmado</span>
     </div>
+
+    <!-- [EXPERIMENTAL] PID de rumbo -->
+    <div class="grid">
+      <div class="card"><label>Distancia cruda (m) <span id="pid_v_dist">—</span></label></div>
+      <div class="card"><label>Rumbo enviado (°) <span id="pid_v_enviado">—</span></label></div>
+      <div class="card"><label>P (°) <span id="pid_v_p">—</span></label></div>
+      <div class="card"><label>I (°) <span id="pid_v_i">—</span></label></div>
+      <div class="card"><label>D (°) <span id="pid_v_d">—</span></label></div>
+    </div>
+    <div class="grid">
+      <div class="card"><label>kp <span id="v_pid_kp">—</span></label>
+        <input id="pid_kp" type="range" min="0" max="100" step="0.5" value="30"></div>
+      <div class="card"><label>ki <span id="v_pid_ki">—</span></label>
+        <input id="pid_ki" type="range" min="0" max="30" step="0.1" value="5"></div>
+      <div class="card"><label>kd <span id="v_pid_kd">—</span></label>
+        <input id="pid_kd" type="range" min="0" max="50" step="0.1" value="5"></div>
+    </div>
+    <div class="btns">
+      <button class="b-recal" id="pid_reset">Restaurar kp/ki/kd iniciales</button>
+    </div>
   </div>
 
   <div id="tab_reporte" class="tab-pane">
@@ -286,7 +306,11 @@ async function refrescarLidar() {
   try {
     const r = await fetch("/lidar");
     if (!r.ok) return;
-    dibujarLidar(await r.json());
+    const datosLidar = await r.json();
+    dibujarLidar(datosLidar);
+    if (typeof actualizarPidLidar === "function") {
+      try { actualizarPidLidar(datosLidar); } catch (e) {}
+    }
   } catch (e) {} finally {
     lidarOcupado = false;
   }
@@ -346,6 +370,66 @@ async function refrescarEstado() {
 setInterval(refrescarEstado, 400);
 refrescarEstado();
 </script>
+<script>
+// ===== [EXPERIMENTAL] PID de rumbo en la pestaña LiDAR =====
+// Bloque separado: si falla, no afecta al resto de la página.
+const PID_GAN = ["kp", "ki", "kd"];
+let pidEditando = false;
+let pidUltimoCambio = 0;
+let pidGanInicial = null;
+let pidTimer = null;
+
+function pidNum(v, dec) {
+  return (v === null || v === undefined || !isFinite(v)) ? "—" : Number(v).toFixed(dec);
+}
+
+function pidPonerSlider(k, v) {
+  document.getElementById("pid_" + k).value = v;
+  document.getElementById("v_pid_" + k).textContent = Number(v).toFixed(2);
+}
+
+function actualizarPidLidar(d) {
+  document.getElementById("pid_v_dist").textContent = pidNum(d.dist_lateral, 3);
+  const p = d.pid;
+  if (!p) return;
+  document.getElementById("pid_v_p").textContent = pidNum(p.p, 2);
+  document.getElementById("pid_v_i").textContent = pidNum(p.i, 2);
+  document.getElementById("pid_v_d").textContent = pidNum(p.d, 2);
+  document.getElementById("pid_v_enviado").textContent = pidNum(p.enviado, 2);
+  if (p.gan_inicial) pidGanInicial = p.gan_inicial;
+  // Sincronizar sliders con las ganancias reales del nodo (no mientras se edita
+  // ni justo después de un cambio, para que el slider no "rebote").
+  const fresco = (d.pid_edad_s !== null && d.pid_edad_s <= 1.0);
+  if (p.gan && fresco && !pidEditando && Date.now() - pidUltimoCambio > 1500) {
+    PID_GAN.forEach(k => { if (p.gan[k] !== undefined) pidPonerSlider(k, p.gan[k]); });
+  }
+}
+
+function pidEnviar(payload) {
+  pidUltimoCambio = Date.now();
+  fetch("/pid_gains", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)}).catch(() => {});
+}
+
+PID_GAN.forEach(k => {
+  const el = document.getElementById("pid_" + k);
+  el.addEventListener("pointerdown", () => { pidEditando = true; });
+  el.addEventListener("pointerup", () => { pidEditando = false; });
+  el.addEventListener("input", () => {
+    document.getElementById("v_pid_" + k).textContent = Number(el.value).toFixed(2);
+    clearTimeout(pidTimer);
+    pidTimer = setTimeout(() => {
+      const payload = {};
+      PID_GAN.forEach(c => payload[c] = Number(document.getElementById("pid_" + c).value));
+      pidEnviar(payload);
+    }, 120);
+  });
+});
+
+document.getElementById("pid_reset").addEventListener("click", () => {
+  pidEnviar({reset: true});
+  if (pidGanInicial) PID_GAN.forEach(k => { if (pidGanInicial[k] !== undefined) pidPonerSlider(k, pidGanInicial[k]); });
+});
+</script>
 </body>
 </html>
 """
@@ -390,6 +474,7 @@ class WebGuiMapirServer:
         get_svg_cb=None,
         get_json_cb=None,
         jpeg_quality: int = 70,
+        set_pid_cb=None,
     ):
         self.port = int(port)
         self._get_status_cb = get_status_cb
@@ -398,6 +483,7 @@ class WebGuiMapirServer:
         self._get_lidar_cb = get_lidar_cb
         self._get_svg_cb = get_svg_cb
         self._get_json_cb = get_json_cb
+        self._set_pid_cb = set_pid_cb  # [EXPERIMENTAL] ajuste kp/ki/kd
         self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
 
         self._cond = threading.Condition()
@@ -513,6 +599,11 @@ class WebGuiMapirServer:
                     act = str(data.get("action", "")) if isinstance(data, dict) else ""
                     parent._action_cb(act)
                     self._enviar_json(200, {"ok": True})
+                elif self.path == "/pid_gains":
+                    # [EXPERIMENTAL] {"kp":..,"ki":..,"kd":..} o {"reset": true}
+                    if parent._set_pid_cb is not None:
+                        parent._set_pid_cb(data if isinstance(data, dict) else {})
+                    self._enviar_json(200, {"ok": parent._set_pid_cb is not None})
                 else:
                     self.send_error(404)
 

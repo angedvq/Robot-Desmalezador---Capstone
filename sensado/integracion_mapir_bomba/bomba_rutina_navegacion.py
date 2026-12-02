@@ -24,6 +24,7 @@ Soporta los 4 modos de operación posibles:
    - En cada árbol: se detiene (`STOP_Mov`) -> extiende brazo -> barre por 2.5s (sin bomba) -> retrae brazo.
 """
 
+import json
 import math
 import sys
 import threading
@@ -75,7 +76,10 @@ class BombaRutinaNavegacion(Node):
         self.declare_parameter('tiempo_verificacion_maleza', 2.0)   # Ventana de inspección MAPIR estando detenido (s)
         self.declare_parameter('tiempo_estabilizacion_camara', 0.3) # Espera tras frenar antes de muestrear MAPIR (s)
         self.declare_parameter('tiempo_brazo_extendido', 2.0)       # Parámetro legado / respaldo (s)
-        self.declare_parameter('tiempo_enfriamiento', 3.0)          # Ceguera temporal para avanzar al siguiente tronco (s)
+        # [EXPERIMENTAL] Tiempo nominal de enfriamiento t_nom (s). Valor < 0 = automático: t_barrido + 1.0 s.
+        # Enfriamiento efectivo: con barrido t = t_nom - t_barrido ; sin barrido t = t_nom.
+        self.declare_parameter('tiempo_enfriamiento', -1.0)
+        self.declare_parameter('deadband_p_cm', 4.0)                # [EXPERIMENTAL] Zona muerta del término P (cm)
         self.declare_parameter('desplazamiento_brazo_mm', 600.0)    # +600 mm (+60 cm) extiende, -600 mm retrae
 
         # Watchdogs de sensores reales
@@ -110,6 +114,11 @@ class BombaRutinaNavegacion(Node):
         self.tiempo_estabilizacion_camara = float(self.get_parameter('tiempo_estabilizacion_camara').value)
         self.tiempo_brazo_extendido = float(self.get_parameter('tiempo_brazo_extendido').value)
         self.tiempo_enfriamiento = float(self.get_parameter('tiempo_enfriamiento').value)
+        if self.tiempo_enfriamiento < 0.0:
+            self.tiempo_enfriamiento = self.tiempo_barrido_brazo + 1.0  # t_nom automático
+        self.hubo_barrido = False                                  # ¿se barrió en el árbol actual?
+        self.tiempo_enfriamiento_actual = self.tiempo_enfriamiento  # t efectivo del enfriamiento en curso
+        self.deadband_p_m = max(0.0, float(self.get_parameter('deadband_p_cm').value)) / 100.0
         self.desplazamiento_brazo_mm = abs(float(self.get_parameter('desplazamiento_brazo_mm').value))
 
         self.usar_tfmini = bool(self.get_parameter('usar_tfmini').value)
@@ -123,6 +132,15 @@ class BombaRutinaNavegacion(Node):
         self.stop_pub = self.create_publisher(Bool, '/navegacion/stop', 10)
         self.stop_mov_pub = self.create_publisher(Bool, '/navegacion/stop_mov', 10)
         self.grados_pub = self.create_publisher(Float32, '/navegacion/corregir_grados', 10)
+        # [EXPERIMENTAL] Telemetría del PID de rumbo (JSON) para el monitor de la página web.
+        # Solo lectura: no altera la lógica de control.
+        self.pid_debug_pub = self.create_publisher(String, '/navegacion/pid_debug', 10)
+        self.distancia_tronco_cruda = None
+        # [EXPERIMENTAL] Ajuste en vivo de kp/ki/kd desde la página web (JSON en std_msgs/String)
+        self._ganancias_iniciales = {
+            'kp': self.kp_rumbo, 'ki': self.ki_rumbo, 'kd': self.kd_rumbo,
+        }
+        self.create_subscription(String, '/navegacion/pid_ganancias', self._pid_ganancias_callback, 10)
         self.brazo_pub = self.create_publisher(Float32, '/brazo_mm', 10)
         self.bomba_pub = self.create_publisher(Bool, '/bomba', 10)
         self.hab_cal_mapir_pub = self.create_publisher(Bool, '/mapir/habilitar_calibracion', 10)
@@ -341,6 +359,7 @@ class BombaRutinaNavegacion(Node):
 
         if math.isfinite(msg.data) and msg.data > 0.0:
             nueva = float(msg.data)
+            self.distancia_tronco_cruda = nueva  # [EXPERIMENTAL] solo para telemetría
             if self.distancia_tronco_actual is None:
                 self.distancia_tronco_actual = nueva
                 self.error_previo = None
@@ -352,6 +371,7 @@ class BombaRutinaNavegacion(Node):
             self.ultimo_tronco_guia_ts = now
         else:
             self.distancia_tronco_actual = None
+            self.distancia_tronco_cruda = None
             self.error_previo = None
             self.derivada_error_filtrada = 0.0
 
@@ -515,8 +535,9 @@ class BombaRutinaNavegacion(Node):
         """
         Calcula y publica el rumbo objetivo hacia la STM32 por /navegacion/corregir_grados:
         - Si `permitir_correccion_lateral` es True y hay un tronco guía reciente (< 0.5 s),
-          aplica control PID (Proporcional + Integral + Derivativo) + ángulo mínimo efectivo
-          (`min_grados_rumbo`) para vencer la fricción de las 4 ruedas y amortiguar sobrepasos.
+          aplica control PID (Proporcional + Integral + Derivativo).
+          [EXPERIMENTAL] El término P tiene zona muerta de `deadband_p_cm` (4 cm) y es continuo
+          fuera de ella; ya NO se fuerza `min_grados_rumbo` (el parámetro queda sin uso).
         - Evalúa la magnitud del ángulo a corregir (`angulo_correccion`): si supera
           `umbral_angulo_lento` (18° por defecto), activa `self.en_correccion_lenta = True`
           para bajar la velocidad lineal a `velocidad_correccion` (0.065 m/s) hasta que el
@@ -533,6 +554,12 @@ class BombaRutinaNavegacion(Node):
 
         angulo_correccion = 0.0
 
+        # [EXPERIMENTAL] Variables solo para telemetría (no intervienen en el control)
+        error = None
+        termino_p = 0.0
+        termino_d = 0.0
+        rama = 'sin_guia'
+
         if tronco_guia_vigente:
             error = self.distancia_tronco_actual - self.distancia_meta
 
@@ -546,18 +573,22 @@ class BombaRutinaNavegacion(Node):
             self.error_previo = error
 
             if abs(error) < 0.03:
+                rama = 'zona_muerta'
                 rumbo_objetivo = self.rumbo_integral
                 angulo_correccion = abs(rumbo_objetivo - self.rumbo_suavizado)
             else:
+                rama = 'pid'
                 self.rumbo_integral += error * self.ki_rumbo * self.dt
                 self.rumbo_integral = max(
                     -0.6 * self.max_grados_rumbo,
                     min(0.6 * self.max_grados_rumbo, self.rumbo_integral),
                 )
 
-                termino_p = error * self.kp_rumbo
-                if abs(error) >= 0.04 and abs(termino_p) < self.min_grados_rumbo:
-                    termino_p = math.copysign(self.min_grados_rumbo, error)
+                # [EXPERIMENTAL] P con zona muerta de 4 cm y continuo (sin mínimo forzado ni saltos):
+                # |error| < 4 cm -> P = 0; fuera de la zona, P crece desde 0 proporcional al
+                # exceso sobre 4 cm. (Antes: P = kp*error y se forzaba min_grados_rumbo desde 4 cm.)
+                exceso_p = abs(error) - self.deadband_p_m
+                termino_p = math.copysign(exceso_p * self.kp_rumbo, error) if exceso_p > 0.0 else 0.0
 
                 termino_d = max(
                     -12.0,
@@ -632,6 +663,99 @@ class BombaRutinaNavegacion(Node):
             self.ultimo_rumbo_enviado = self.rumbo_suavizado
             self.ultimo_envio_grados_ts = now
 
+        # [EXPERIMENTAL] Telemetría del PID (solo lectura)
+        self._publicar_pid_debug(
+            now, permitir_correccion_lateral, tronco_guia_vigente, rama, error,
+            termino_p, termino_d, rumbo_objetivo, angulo_correccion,
+        )
+
+    def _pid_ganancias_callback(self, msg: String):
+        """
+        [EXPERIMENTAL] Recibe nuevas ganancias del PID de rumbo desde la página web.
+        Formato: {"kp": 30, "ki": 5, "kd": 5} (cualquier subconjunto) o {"reset": true}
+        para volver a los valores con que se lanzó el nodo. El integral acumulado está en
+        grados, así que cambiar ki no provoca saltos en el rumbo.
+        """
+        try:
+            datos = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(datos, dict):
+            return
+
+        if datos.get('reset'):
+            nuevos = dict(self._ganancias_iniciales)
+        else:
+            limites = {'kp': 200.0, 'ki': 100.0, 'kd': 100.0}
+            nuevos = {}
+            for k, tope in limites.items():
+                if k not in datos:
+                    continue
+                try:
+                    v = float(datos[k])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(v):
+                    nuevos[k] = max(0.0, min(tope, v))
+        if not nuevos:
+            return
+
+        self.kp_rumbo = nuevos.get('kp', self.kp_rumbo)
+        self.ki_rumbo = nuevos.get('ki', self.ki_rumbo)
+        self.kd_rumbo = nuevos.get('kd', self.kd_rumbo)
+        self.get_logger().info(
+            f"[PID WEB] Ganancias actualizadas -> kp={self.kp_rumbo:.2f} "
+            f"ki={self.ki_rumbo:.2f} kd={self.kd_rumbo:.2f}"
+        )
+
+    def _publicar_pid_debug(self, now, permitir_correccion_lateral, tronco_guia_vigente, rama,
+                            error, termino_p, termino_d, rumbo_objetivo, angulo_correccion):
+        """
+        [EXPERIMENTAL] Publica en /navegacion/pid_debug (std_msgs/String con JSON) el estado
+        interno del PID de rumbo en cada ciclo de control. No modifica ninguna variable de control.
+        """
+        try:
+            def _f(v):
+                return None if v is None else round(float(v), 4)
+
+            edad_guia = (
+                (now - self.ultimo_tronco_guia_ts) if self.ultimo_tronco_guia_ts is not None else None
+            )
+            datos = {
+                't': round(now, 3),
+                'estado': self.estado_actual,
+                'rama': rama,
+                'correccion_lateral': bool(permitir_correccion_lateral),
+                'tronco_guia': bool(tronco_guia_vigente),
+                'edad_guia_s': _f(edad_guia),
+                'dist_cruda': _f(self.distancia_tronco_cruda),
+                'dist_filtrada': _f(self.distancia_tronco_actual),
+                'dist_meta': _f(self.distancia_meta),
+                'error': _f(error),
+                'derivada': _f(self.derivada_error_filtrada),
+                'p': _f(termino_p),
+                'i': _f(self.rumbo_integral),
+                'd': _f(termino_d),
+                'objetivo': _f(rumbo_objetivo),
+                'enviado': _f(self.rumbo_suavizado),
+                'angulo_correccion': _f(angulo_correccion),
+                'modo_lento': bool(self.en_correccion_lenta),
+                'velocidad': _f(self.velocidad_correccion if self.en_correccion_lenta else self.velocidad_avance),
+                'gan': {
+                    'kp': self.kp_rumbo, 'ki': self.ki_rumbo, 'kd': self.kd_rumbo,
+                    'min': self.min_grados_rumbo, 'max': self.max_grados_rumbo,
+                    'slew': self.slew_rate_deg_s, 'alpha': self.alpha_dist,
+                    'umbral_lento': self.umbral_angulo_lento,
+                    'umbral_reanudar': self.umbral_angulo_reanudar,
+                },
+                'gan_inicial': self._ganancias_iniciales,
+            }
+            msg = String()
+            msg.data = json.dumps(datos)
+            self.pid_debug_pub.publish(msg)
+        except Exception as e:
+            self.get_logger().warn(f"[PID DEBUG] Error publicando telemetría: {e}", throttle_duration_sec=5.0)
+
     def _finalizar_o_continuar_siguiente_arbol(self, now: float, motivo_log: str):
         """
         Decide si finalizar la rutina con reporte (cuando ya se alcanzó `meta_arboles`) o
@@ -647,12 +771,18 @@ class BombaRutinaNavegacion(Node):
             )
             return True
         else:
+            # [EXPERIMENTAL] Con barrido el robot ya avanzó t_barrido, así que se descuenta de t_nom
+            if self.hubo_barrido:
+                self.tiempo_enfriamiento_actual = max(0.0, self.tiempo_enfriamiento - self.tiempo_barrido_brazo)
+            else:
+                self.tiempo_enfriamiento_actual = self.tiempo_enfriamiento
             self.estado_actual = 'ENFRIAMIENTO'
             self.tiempo_inicio_estado = now
             self.tiempo_ultimo_arbol = now
             self.get_logger().info(
                 f"Árbol {self.arboles_procesados}/{self.meta_arboles}: {motivo_log} "
-                f"Reanudando marcha (enfriamiento de {self.tiempo_enfriamiento:.1f}s)..."
+                f"Reanudando marcha (enfriamiento de {self.tiempo_enfriamiento_actual:.1f}s, "
+                f"{'con' if self.hubo_barrido else 'sin'} barrido)..."
             )
             return False
 
@@ -901,6 +1031,7 @@ class BombaRutinaNavegacion(Node):
             # Detección de tronco confirmada a la altura del LiDAR
             if self.arbol_en_mira:
                 self.arboles_procesados += 1
+                self.hubo_barrido = False  # [EXPERIMENTAL] se marca True al entrar a BARRIENDO_BRAZO
                 self.tiempo_inicio_estado = now
                 self.tiempo_ultimo_arbol = now
                 msg_vel.linear.x = 0.0
@@ -998,12 +1129,14 @@ class BombaRutinaNavegacion(Node):
                             "Bomba ACTIVADA, esperando 0.5s antes de avanzar en el barrido..."
                         )
                     elif self.bomba_activa and tiempo_transcurrido >= 0.50:
+                        self.hubo_barrido = True
                         self.estado_actual = 'BARRIENDO_BRAZO'
                         self.tiempo_inicio_estado = now
                         self.get_logger().info(
                             f"Iniciando avance de barrido con bomba activa durante {self.tiempo_barrido_brazo:.1f}s..."
                         )
                 elif t_desde_end >= 1.0:
+                    self.hubo_barrido = True
                     self.estado_actual = 'BARRIENDO_BRAZO'
                     self.tiempo_inicio_estado = now
                     self.get_logger().info(
@@ -1058,7 +1191,7 @@ class BombaRutinaNavegacion(Node):
             msg_vel.linear.x = self.velocidad_avance
             self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=False)
 
-            if tiempo_transcurrido >= self.tiempo_enfriamiento:
+            if tiempo_transcurrido >= self.tiempo_enfriamiento_actual:
                 self.estado_actual = 'AVANZANDO'
                 self.tiempo_inicio_estado = now
                 self.tiempo_ultimo_arbol = now

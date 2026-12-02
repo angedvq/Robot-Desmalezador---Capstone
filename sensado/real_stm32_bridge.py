@@ -118,14 +118,14 @@ class RealSTM32Bridge(Node):
             self.pendientes.appendleft((SET_VEL, self.velocidad))
 
     def _detener_movimiento_ruedas(self):
-        """Encola STOP_MOV + STOP_TRACKING + RESET_TRACKING al frente para frenar las ruedas de inmediato."""
+        """Encola STOP_MOV + RESET_TRACKING al frente para frenar las ruedas de inmediato.
+        [EXPERIMENTAL] Se eliminó STOP_TRACKING de esta secuencia (la IMU sigue encendida al detenerse)."""
         self.velocidad = 0.0
         self.en_movimiento = False
         self.ultimo_rumbo = 0.0
         ordenes_mov = (SET_VEL, SET_HEADING, START_TRACKING, START_MOV)
         self.pendientes = deque(cmd for cmd in self.pendientes if cmd[0] not in ordenes_mov)
         self.pendientes.appendleft((RESET_TRACKING, 0.0))
-        self.pendientes.appendleft((STOP_TRACKING, 0.0))
         self.pendientes.appendleft((STOP_MOV, 0.0))
 
     def recibir_stop_mov(self, msg: Bool):
