@@ -106,9 +106,9 @@ svg += [
     '<rect width="100%" height="100%" fill="#f8fafc"/>',
     '<text x="45" y="42" font-family="Arial" font-size="25" font-weight="bold" fill="#132b42">Mapa de árboles, maleza y trayectoria</text>',
     '<text x="45" y="66" font-family="Arial" font-size="14" fill="#52657a">Marco odom · Unidades: m · Trayectoria estimada mediante dead reckoning</text>',
-    '<circle cx="52" cy="86" r="5" fill="#16835b"/>',
+    '<circle cx="52" cy="86" r="5" fill="#d97706"/>',
     '<text x="64" y="90" font-family="Arial" font-size="12" fill="#52657a">Sin maleza</text>',
-    '<circle cx="153" cy="86" r="5" fill="#d97706"/>',
+    '<circle cx="153" cy="86" r="5" fill="#16835b"/>',
     '<text x="165" y="90" font-family="Arial" font-size="12" fill="#52657a">Con maleza (M)</text>',
     '<circle cx="280" cy="86" r="5" fill="#64748b"/>',
     '<text x="292" y="90" font-family="Arial" font-size="12" fill="#52657a">Sin verificar</text>',
@@ -152,8 +152,8 @@ else:
 for i, (x, y) in enumerate(puntos, 1):
     sx, sy = convertir(x, y)
     estado = estados.get(i)
-    color, borde = ('#d97706', '#92400e') if estado is True else (
-        ('#16835b', '#075238') if estado is False else ('#64748b', '#475569')
+    color, borde = ('#16835b', '#075238') if estado is True else (
+        ('#d97706', '#92400e') if estado is False else ('#64748b', '#475569')
     )
     etiqueta = html.escape(f'Árbol {i}' + (' · M' if estado is True else ''))
     svg += [

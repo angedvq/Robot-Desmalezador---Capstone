@@ -759,8 +759,9 @@ class RgbMapirCalibracion(Node):
 
         archivo = data.get('_archivo')
         if archivo:
+            self._encolar_accion_web('confirmar_json')
             self.get_logger().info(
-                f"[RGB MAPIR Web GUI] Parámetros cargados desde '{archivo}': "
+                f"[RGB MAPIR Web GUI] Parámetros cargados desde '{archivo}' (Calibración QR omitida -> listo para iniciar): "
                 f"Umbral={self.umbral_verde}, WB(R={self.gain_r:.2f},B={self.gain_b:.2f}), "
                 f"ROI={self.roi_ancho_cm:.1f}x{self.roi_alto_cm:.1f}cm, AreaMin={self.area_min_px}px"
             )
@@ -776,6 +777,13 @@ class RgbMapirCalibracion(Node):
                 acciones.append(self._acciones_web.popleft())
 
         for act in acciones:
+            if act == 'confirmar_json':
+                self.calibrado = True
+                msg_lock = Bool()
+                msg_lock.data = True
+                self.pub_lock_exp.publish(msg_lock)
+                self._publicar_estado_calibracion()
+                continue
             if not self.calibracion_habilitada:
                 continue
             if act in ('guardar', 'iniciar'):

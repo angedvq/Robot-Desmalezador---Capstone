@@ -8,6 +8,7 @@ test/
 .pytest_cache/
 __pycache__/
 *.pyc
+*.png
 
 # Archivos de configuración de IDEs y editores
 .vscode/
