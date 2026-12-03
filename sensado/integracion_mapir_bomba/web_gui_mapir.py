@@ -184,6 +184,7 @@ document.getElementById("file_json").addEventListener("change", async (ev) => {
       body: JSON.stringify(data),
     });
     if (!resp.ok) throw new Error("Error HTTP " + resp.status);
+    if (typeof aplicarPidDesdeJson === "function") aplicarPidDesdeJson(data);
     const av = document.getElementById("aviso");
     av.textContent = "Parámetros cargados: " + file.name;
     av.style.display = "block";
@@ -381,36 +382,66 @@ let pidUltimoCambio = 0;
 let pidGanInicial = null;
 let pidLookaheadInicial = null;
 let pidTimer = null;
+let pidPendiente = {};
 
 function pidNum(v, dec) {
   return (v === null || v === undefined || !isFinite(v)) ? "—" : Number(v).toFixed(dec);
 }
 
 function pidPonerSlider(k, v) {
-  document.getElementById("pid_" + k).value = v;
-  document.getElementById("v_pid_" + k).textContent = Number(v).toFixed(2);
+  const num = Number(v);
+  if (v === null || v === undefined || !isFinite(num)) return;
+  const el = document.getElementById("pid_" + k);
+  if (el.max !== "" && num > Number(el.max)) {
+    el.max = String(Math.ceil(num));
+  }
+  el.value = num;
+  document.getElementById("v_pid_" + k).textContent = num.toFixed(2);
+}
+
+function aplicarPidDesdeJson(data) {
+  if (!data || typeof data !== "object") return;
+  const aliases = {
+    kp: ["kp", "kp_rumbo"],
+    ki: ["ki", "ki_rumbo"],
+    kd: ["kd", "kd_rumbo"],
+    lookahead: ["lookahead", "lookahead_max"],
+  };
+  let aplicado = false;
+  for (const [canon, keys] of Object.entries(aliases)) {
+    for (const k of keys) {
+      if (data[k] !== undefined && data[k] !== null && isFinite(Number(data[k]))) {
+        pidPonerSlider(canon, Number(data[k]));
+        aplicado = true;
+        break;
+      }
+    }
+  }
+  if (aplicado) pidUltimoCambio = Date.now();
 }
 
 function actualizarPidLidar(d) {
   document.getElementById("pid_v_dist").textContent = pidNum(d.dist_lateral, 3);
-  if (d.lookahead !== null && d.lookahead !== undefined && isFinite(d.lookahead)) {
-    if (pidLookaheadInicial === null) pidLookaheadInicial = Number(d.lookahead);
+  const lh = (d.lookahead !== null && d.lookahead !== undefined && isFinite(d.lookahead))
+    ? d.lookahead
+    : (d.pid_guardado ? d.pid_guardado.lookahead : null);
+  if (lh !== null && lh !== undefined && isFinite(lh)) {
+    if (pidLookaheadInicial === null) pidLookaheadInicial = Number(lh);
     if (!pidEditando && Date.now() - pidUltimoCambio > 1500) {
-      pidPonerSlider("lookahead", d.lookahead);
+      pidPonerSlider("lookahead", lh);
     }
   }
   const p = d.pid;
-  if (!p) return;
-  document.getElementById("pid_v_p").textContent = pidNum(p.p, 2);
-  document.getElementById("pid_v_i").textContent = pidNum(p.i, 2);
-  document.getElementById("pid_v_d").textContent = pidNum(p.d, 2);
-  document.getElementById("pid_v_enviado").textContent = pidNum(p.enviado, 2);
-  if (p.gan_inicial) pidGanInicial = p.gan_inicial;
-  // Sincronizar sliders con las ganancias reales del nodo (no mientras se edita
-  // ni justo después de un cambio, para que el slider no "rebote").
-  const fresco = (d.pid_edad_s !== null && d.pid_edad_s <= 1.0);
-  if (p.gan && fresco && !pidEditando && Date.now() - pidUltimoCambio > 1500) {
-    ["kp", "ki", "kd"].forEach(k => { if (p.gan[k] !== undefined) pidPonerSlider(k, p.gan[k]); });
+  if (p) {
+    document.getElementById("pid_v_p").textContent = pidNum(p.p, 2);
+    document.getElementById("pid_v_i").textContent = pidNum(p.i, 2);
+    document.getElementById("pid_v_d").textContent = pidNum(p.d, 2);
+    document.getElementById("pid_v_enviado").textContent = pidNum(p.enviado, 2);
+    if (p.gan_inicial) pidGanInicial = p.gan_inicial;
+  }
+  const gan = (p && p.gan) ? p.gan : d.pid_guardado;
+  if (gan && !pidEditando && Date.now() - pidUltimoCambio > 1500) {
+    ["kp", "ki", "kd"].forEach(k => { if (gan[k] !== undefined) pidPonerSlider(k, gan[k]); });
   }
 }
 
@@ -424,17 +455,21 @@ PID_GAN.forEach(k => {
   el.addEventListener("pointerdown", () => { pidEditando = true; });
   el.addEventListener("pointerup", () => { pidEditando = false; });
   el.addEventListener("input", () => {
-    document.getElementById("v_pid_" + k).textContent = Number(el.value).toFixed(2);
+    const val = Number(el.value);
+    document.getElementById("v_pid_" + k).textContent = val.toFixed(2);
+    pidPendiente[k] = val;
     clearTimeout(pidTimer);
     pidTimer = setTimeout(() => {
-      const payload = {};
-      PID_GAN.forEach(c => payload[c] = Number(document.getElementById("pid_" + c).value));
-      pidEnviar(payload);
+      const payload = pidPendiente;
+      pidPendiente = {};
+      if (Object.keys(payload).length > 0) pidEnviar(payload);
     }, 120);
   });
 });
 
 document.getElementById("pid_reset").addEventListener("click", () => {
+  pidPendiente = {};
+  clearTimeout(pidTimer);
   pidEnviar({reset: true});
   if (pidGanInicial) ["kp", "ki", "kd"].forEach(k => { if (pidGanInicial[k] !== undefined) pidPonerSlider(k, pidGanInicial[k]); });
   if (pidLookaheadInicial !== null) pidPonerSlider("lookahead", pidLookaheadInicial);

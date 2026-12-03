@@ -77,9 +77,9 @@ class BombaRutinaNavegacion(Node):
         self.declare_parameter('tiempo_verificacion_maleza', 2.0)   # Ventana de inspección MAPIR estando detenido (s)
         self.declare_parameter('tiempo_estabilizacion_camara', 0.3) # Espera tras frenar antes de muestrear MAPIR (s)
         self.declare_parameter('tiempo_brazo_extendido', 2.0)       # Parámetro legado / respaldo (s)
-        # [EXPERIMENTAL] Tiempo nominal de enfriamiento t_nom (s). Valor < 0 = automático: t_barrido + 1.0 s.
-        # Enfriamiento efectivo: con barrido t = t_nom - t_barrido ; sin barrido t = t_nom.
-        self.declare_parameter('tiempo_enfriamiento', -1.0)
+        # [EXPERIMENTAL] Tiempos de enfriamiento (s): sin barrido (2.5 s) y con barrido (1.0 s).
+        self.declare_parameter('tiempo_enfriamiento', 2.5)
+        self.declare_parameter('tiempo_enfriamiento_con_barrido', 1.0)
         self.declare_parameter('deadband_p_cm', 4.0)                # [EXPERIMENTAL] Zona muerta del término P (cm)
         self.declare_parameter('desplazamiento_brazo_mm', 600.0)    # +600 mm (+60 cm) extiende, -600 mm retrae
 
@@ -115,9 +115,10 @@ class BombaRutinaNavegacion(Node):
         self.tiempo_verificacion_maleza = float(self.get_parameter('tiempo_verificacion_maleza').value)
         self.tiempo_estabilizacion_camara = float(self.get_parameter('tiempo_estabilizacion_camara').value)
         self.tiempo_brazo_extendido = float(self.get_parameter('tiempo_brazo_extendido').value)
-        self.tiempo_enfriamiento = float(self.get_parameter('tiempo_enfriamiento').value)
-        if self.tiempo_enfriamiento < 0.0:
-            self.tiempo_enfriamiento = self.tiempo_barrido_brazo + 1.0  # t_nom automático
+        self.tiempo_enfriamiento = max(0.0, float(self.get_parameter('tiempo_enfriamiento').value))
+        self.tiempo_enfriamiento_con_barrido = max(
+            0.0, float(self.get_parameter('tiempo_enfriamiento_con_barrido').value)
+        )
         self.hubo_barrido = False                                  # ¿se barrió en el árbol actual?
         self.tiempo_enfriamiento_actual = self.tiempo_enfriamiento  # t efectivo del enfriamiento en curso
         self.deadband_p_m = max(0.0, float(self.get_parameter('deadband_p_cm').value)) / 100.0
@@ -137,6 +138,7 @@ class BombaRutinaNavegacion(Node):
         # [EXPERIMENTAL] Telemetría del PID de rumbo (JSON) para el monitor de la página web.
         # Solo lectura: no altera la lógica de control.
         self.pid_debug_pub = self.create_publisher(String, '/navegacion/pid_debug', 10)
+        self._ultimo_pid_debug_ts = 0.0
         self.distancia_tronco_cruda = None
         # [EXPERIMENTAL] Ajuste en vivo de kp/ki/kd desde la página web (JSON en std_msgs/String)
         self._ganancias_iniciales = {
@@ -709,6 +711,10 @@ class BombaRutinaNavegacion(Node):
             f"[PID WEB] Ganancias actualizadas -> kp={self.kp_rumbo:.2f} "
             f"ki={self.ki_rumbo:.2f} kd={self.kd_rumbo:.2f}"
         )
+        self._publicar_pid_debug(
+            time.monotonic(), False, False, 'ganancias_web',
+            None, 0.0, 0.0, self.rumbo_suavizado, 0.0,
+        )
 
     def _publicar_pid_debug(self, now, permitir_correccion_lateral, tronco_guia_vigente, rama,
                             error, termino_p, termino_d, rumbo_objetivo, angulo_correccion):
@@ -755,6 +761,7 @@ class BombaRutinaNavegacion(Node):
             msg = String()
             msg.data = json.dumps(datos)
             self.pid_debug_pub.publish(msg)
+            self._ultimo_pid_debug_ts = now
         except Exception as e:
             self.get_logger().warn(f"[PID DEBUG] Error publicando telemetría: {e}", throttle_duration_sec=5.0)
 
@@ -807,9 +814,9 @@ class BombaRutinaNavegacion(Node):
             )
             return True
         else:
-            # [EXPERIMENTAL] Con barrido el robot ya avanzó t_barrido, así que se descuenta de t_nom
+            # [EXPERIMENTAL] Con barrido usa 1.0 s; sin barrido usa 2.5 s.
             if self.hubo_barrido:
-                self.tiempo_enfriamiento_actual = max(0.0, self.tiempo_enfriamiento - self.tiempo_barrido_brazo)
+                self.tiempo_enfriamiento_actual = self.tiempo_enfriamiento_con_barrido
             else:
                 self.tiempo_enfriamiento_actual = self.tiempo_enfriamiento
             self.estado_actual = 'ENFRIAMIENTO'
@@ -836,6 +843,12 @@ class BombaRutinaNavegacion(Node):
                 self.control_timer.cancel()
                 raise SystemExit(0)
             return
+
+        if (now - self._ultimo_pid_debug_ts) >= 1.0:
+            self._publicar_pid_debug(
+                now, False, False, 'espera',
+                None, 0.0, 0.0, self.rumbo_suavizado, 0.0,
+            )
 
         # Verificación de Watchdogs de Sensores
         detenido_en_arbol = self.estado_actual in (

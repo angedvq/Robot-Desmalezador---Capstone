@@ -396,12 +396,9 @@ class RgbMapirCalibracion(Node):
                 self.ultimo_i51 = float(datos['i51'])
             if 'i87' in datos:
                 self.ultimo_i87 = float(datos['i87'])
-            for k in ('kp', 'ki', 'kd', 'lookahead'):
-                if k in datos:
-                    try:
-                        self._pid_guardado[k] = float(datos[k])
-                    except (TypeError, ValueError):
-                        pass
+            pid_extra = self._extraer_pid_ganancias(datos)
+            if pid_extra:
+                self._pid_guardado.update(pid_extra)
 
             if not silencioso:
                 self.get_logger().info(
@@ -583,6 +580,7 @@ class RgbMapirCalibracion(Node):
             pid = self._pid_ultimo
             pid_edad = (time.time() - self._pid_ts) if self._pid_ts > 0 else None
             lookahead = self._lookahead_actual
+            pid_guardado = dict(self._pid_guardado)
 
         return {
             'markers': markers_json,
@@ -590,6 +588,7 @@ class RgbMapirCalibracion(Node):
             'pid': pid,
             'pid_edad_s': pid_edad,
             'lookahead': lookahead,
+            'pid_guardado': pid_guardado,
         }
 
     def _pid_debug_callback(self, msg: String):
@@ -605,25 +604,48 @@ class RgbMapirCalibracion(Node):
             self._pid_ultimo = resumen
             self._pid_ts = time.time()
 
+    @staticmethod
+    def _extraer_pid_ganancias(data: dict) -> dict:
+        """Extrae kp, ki, kd y lookahead aceptando alias (_rumbo / _max)."""
+        if not isinstance(data, dict):
+            return {}
+        aliases = (
+            ('kp', ('kp', 'kp_rumbo')),
+            ('ki', ('ki', 'ki_rumbo')),
+            ('kd', ('kd', 'kd_rumbo')),
+            ('lookahead', ('lookahead', 'lookahead_max')),
+        )
+        limpio = {}
+        for canon, keys in aliases:
+            for k in keys:
+                if k in data and data[k] is not None:
+                    try:
+                        val = float(data[k])
+                    except (TypeError, ValueError):
+                        continue
+                    if np.isfinite(val):
+                        limpio[canon] = val
+                    break
+        return limpio
+
     def _recibir_pid_ganancias_web(self, data: dict):
         """[EXPERIMENTAL] Guarda las ganancias pedidas desde la web (las publica el timer del nodo)."""
         if not isinstance(data, dict):
             return
         if data.get('reset'):
             with self._lock_web:
+                self._pid_guardado.clear()
                 self._pid_ganancias_pendientes = {'reset': True}
             return
 
-        limpio = {}
-        for k in ('kp', 'ki', 'kd', 'lookahead'):
-            if k in data:
-                try:
-                    limpio[k] = float(data[k])
-                except (TypeError, ValueError):
-                    pass
+        limpio = self._extraer_pid_ganancias(data)
         if limpio:
             with self._lock_web:
                 self._pid_guardado.update(limpio)
+                if isinstance(self._pid_ultimo, dict) and isinstance(self._pid_ultimo.get('gan'), dict):
+                    for k in ('kp', 'ki', 'kd'):
+                        if k in limpio:
+                            self._pid_ultimo['gan'][k] = limpio[k]
                 if isinstance(self._pid_ganancias_pendientes, dict) and not self._pid_ganancias_pendientes.get('reset'):
                     self._pid_ganancias_pendientes.update(limpio)
                 else:
@@ -754,16 +776,24 @@ class RgbMapirCalibracion(Node):
             if 'i87' in data:
                 self.ultimo_i87 = float(data['i87'])
 
-        if any(k in data for k in ('kp', 'ki', 'kd', 'lookahead')):
+        if any(k in data for k in ('kp', 'ki', 'kd', 'lookahead', 'kp_rumbo', 'ki_rumbo', 'kd_rumbo', 'lookahead_max')):
             self._recibir_pid_ganancias_web(data)
 
         archivo = data.get('_archivo')
         if archivo:
             self._encolar_accion_web('confirmar_json')
+            with self._lock_web:
+                pid_cfg = dict(self._pid_guardado)
+            pid_info = ""
+            if pid_cfg:
+                pid_info = (
+                    f", PID=(kp={pid_cfg.get('kp', '-')}, ki={pid_cfg.get('ki', '-')}, "
+                    f"kd={pid_cfg.get('kd', '-')}, lookahead={pid_cfg.get('lookahead', '-')})"
+                )
             self.get_logger().info(
                 f"[RGB MAPIR Web GUI] Parámetros cargados desde '{archivo}' (Calibración QR omitida -> listo para iniciar): "
                 f"Umbral={self.umbral_verde}, WB(R={self.gain_r:.2f},B={self.gain_b:.2f}), "
-                f"ROI={self.roi_ancho_cm:.1f}x{self.roi_alto_cm:.1f}cm, AreaMin={self.area_min_px}px"
+                f"ROI={self.roi_ancho_cm:.1f}x{self.roi_alto_cm:.1f}cm, AreaMin={self.area_min_px}px{pid_info}"
             )
 
     def _encolar_accion_web(self, accion: str):
