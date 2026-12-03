@@ -73,6 +73,7 @@ class BombaRutinaNavegacion(Node):
         self.declare_parameter('tiempo_calibracion_bomba', 5.0)     # Tiempo inicial cebando la manguera con brazo extendido (s)
         self.declare_parameter('tiempo_barrido_brazo', 2.5)         # Tiempo avanzando con el brazo extendido haciendo barrido (s)
         self.declare_parameter('tiempo_delay_brazo', 1.5)           # Parámetro legado
+        self.declare_parameter('tiempo_delay_detencion', 0.5)       # Delay de avance tras detectar un árbol antes de frenar (s)
         self.declare_parameter('tiempo_verificacion_maleza', 2.0)   # Ventana de inspección MAPIR estando detenido (s)
         self.declare_parameter('tiempo_estabilizacion_camara', 0.3) # Espera tras frenar antes de muestrear MAPIR (s)
         self.declare_parameter('tiempo_brazo_extendido', 2.0)       # Parámetro legado / respaldo (s)
@@ -110,6 +111,7 @@ class BombaRutinaNavegacion(Node):
         self.tiempo_calibracion_bomba = float(self.get_parameter('tiempo_calibracion_bomba').value)
         self.tiempo_barrido_brazo = float(self.get_parameter('tiempo_barrido_brazo').value)
         self.tiempo_delay_brazo = float(self.get_parameter('tiempo_delay_brazo').value)
+        self.tiempo_delay_detencion = max(0.0, float(self.get_parameter('tiempo_delay_detencion').value))
         self.tiempo_verificacion_maleza = float(self.get_parameter('tiempo_verificacion_maleza').value)
         self.tiempo_estabilizacion_camara = float(self.get_parameter('tiempo_estabilizacion_camara').value)
         self.tiempo_brazo_extendido = float(self.get_parameter('tiempo_brazo_extendido').value)
@@ -756,6 +758,40 @@ class BombaRutinaNavegacion(Node):
         except Exception as e:
             self.get_logger().warn(f"[PID DEBUG] Error publicando telemetría: {e}", throttle_duration_sec=5.0)
 
+    def _detener_en_arbol(self, now: float):
+        """Frena las ruedas al llegar al árbol y pasa a verificar maleza o extender el brazo."""
+        self.tiempo_inicio_estado = now
+        self.tiempo_ultimo_arbol = now
+        self.comandar_stop_mov()
+        self.rumbo_integral = 0.0
+        self.rumbo_suavizado = 0.0
+        self.ultimo_rumbo_enviado = 0.0
+        self.error_previo = None
+        self.derivada_error_filtrada = 0.0
+        self.en_correccion_lenta = False
+
+        if self.usar_mapir:
+            self.maleza_detectada_en_parada = False
+            self.max_cobertura_en_parada = 0.0
+            self.estado_actual = 'VERIFICANDO_MALEZA'
+            self.get_logger().info(
+                f"Tronco {self.arboles_procesados}/{self.meta_arboles} detectado. "
+                f"Enviando STOP_Mov inmediatamente y verificando maleza con cámara MAPIR "
+                f"({self.tiempo_verificacion_maleza:.1f}s)..."
+            )
+        else:
+            self.arboles_con_maleza += 1
+            self.orden_extender_enviada = False
+            self.orden_retraer_enviada = False
+            self.stm32_brazo_extendido = False
+            self.stm32_brazo_retraido = False
+            self.brazo_retraido_confirmado = False
+            self.estado_actual = 'EXTENDIENDO_BRAZO'
+            self.get_logger().info(
+                f"Tronco {self.arboles_procesados}/{self.meta_arboles} detectado (modo sin MAPIR). "
+                f"Enviando STOP_Mov inmediatamente y extendiendo brazo +{self.desplazamiento_brazo_mm:.0f}mm..."
+            )
+
     def _finalizar_o_continuar_siguiente_arbol(self, now: float, motivo_log: str):
         """
         Decide si finalizar la rutina con reporte (cuando ya se alcanzó `meta_arboles`) o
@@ -1034,38 +1070,26 @@ class BombaRutinaNavegacion(Node):
                 self.hubo_barrido = False  # [EXPERIMENTAL] se marca True al entrar a BARRIENDO_BRAZO
                 self.tiempo_inicio_estado = now
                 self.tiempo_ultimo_arbol = now
-                msg_vel.linear.x = 0.0
-                self.comandar_stop_mov()
-                self.rumbo_integral = 0.0
-                self.rumbo_suavizado = 0.0
-                self.ultimo_rumbo_enviado = 0.0
-                self.error_previo = None
-                self.derivada_error_filtrada = 0.0
-                self.en_correccion_lenta = False
 
-                if self.usar_mapir:
-                    # Con MAPIR activa: detenerse y verificar durante 2s si hay maleza antes de mover el brazo
-                    self.maleza_detectada_en_parada = False
-                    self.max_cobertura_en_parada = 0.0
-                    self.estado_actual = 'VERIFICANDO_MALEZA'
+                if self.tiempo_delay_detencion > 0.0:
+                    self.estado_actual = 'DELAY_DETENCION'
+                    msg_vel.linear.x = self.velocidad_avance
                     self.get_logger().info(
                         f"Tronco {self.arboles_procesados}/{self.meta_arboles} detectado. "
-                        f"Enviando STOP_Mov inmediatamente y verificando maleza con cámara MAPIR "
-                        f"({self.tiempo_verificacion_maleza:.1f}s)..."
+                        f"Avanzando {self.tiempo_delay_detencion:.2f}s (delay de detención) antes de frenar..."
                     )
                 else:
-                    # Sin MAPIR: pasar directamente a extender el brazo para hacer el barrido
-                    self.arboles_con_maleza += 1
-                    self.orden_extender_enviada = False
-                    self.orden_retraer_enviada = False
-                    self.stm32_brazo_extendido = False
-                    self.stm32_brazo_retraido = False
-                    self.brazo_retraido_confirmado = False
-                    self.estado_actual = 'EXTENDIENDO_BRAZO'
-                    self.get_logger().info(
-                        f"Tronco {self.arboles_procesados}/{self.meta_arboles} detectado (modo sin MAPIR). "
-                        f"Enviando STOP_Mov inmediatamente y extendiendo brazo +{self.desplazamiento_brazo_mm:.0f}mm..."
-                    )
+                    msg_vel.linear.x = 0.0
+                    self._detener_en_arbol(now)
+                    return
+
+        elif self.estado_actual == 'DELAY_DETENCION':
+            msg_vel.linear.x = self.velocidad_avance
+            self._actualizar_y_publicar_rumbo(now, permitir_correccion_lateral=False)
+
+            if tiempo_transcurrido >= self.tiempo_delay_detencion:
+                msg_vel.linear.x = 0.0
+                self._detener_en_arbol(now)
                 return
 
         elif self.estado_actual == 'VERIFICANDO_MALEZA':

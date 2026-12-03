@@ -32,6 +32,7 @@ class GeneradorMapa(Node):
         # Valores de bomba_funcional: launch (8 s) y navegación (0.3 s).
         self.declare_parameter('tiempo_verificacion_maleza', 8.0)
         self.declare_parameter('tiempo_estabilizacion_camara', 0.3)
+        self.declare_parameter('tiempo_delay_detencion', 0.5)
         self.declare_parameter(
             'ruta_xml',
             os.path.join(
@@ -85,8 +86,10 @@ class GeneradorMapa(Node):
         self.inspeccion = None
         self.brazo_ocupado = False
         self.stop_total = False
+        self.rutina_en_marcha = False
         self.t_verificacion = float(self.get_parameter('tiempo_verificacion_maleza').value)
         self.t_estabilizacion = float(self.get_parameter('tiempo_estabilizacion_camara').value)
+        self.t_delay_detencion = max(0.0, float(self.get_parameter('tiempo_delay_detencion').value))
         if not 0.15 <= self.t_estabilizacion < self.t_verificacion:
             raise ValueError('La ventana MAPIR debe superar el tiempo de estabilización.')
 
@@ -120,7 +123,7 @@ class GeneradorMapa(Node):
     # ================================================================
     def tree_callback(self, msg: PoseArray):
 
-        if not msg.poses:
+        if not msg.poses or not self.rutina_en_marcha or self.stop_total:
             return
 
         # Obtener la última transformación disponible
@@ -133,7 +136,6 @@ class GeneradorMapa(Node):
             )
 
         except TransformException as error:
-            self.detecciones.append((time.monotonic(), None))
             self.get_logger().warn(
                 f'Transformación TF no disponible: {error}',
                 throttle_duration_sec=5.0
@@ -154,6 +156,7 @@ class GeneradorMapa(Node):
         cos_yaw = math.cos(yaw)
         sin_yaw = math.sin(yaw)
 
+        ahora = time.monotonic()
         for pose in msg.poses:
 
             # Las coordenadas publicadas por el detector real
@@ -168,37 +171,13 @@ class GeneradorMapa(Node):
             if not (math.isfinite(x) and math.isfinite(y)):
                 continue
 
-            # Conservar la deduplicación espacial original. Incluso después
-            # de llegar a la meta, asociar detecciones a árboles existentes.
-            distancias = [math.hypot(x - ax, y - ay) for ax, ay in self.arboles]
-            candidatos = [i for i, d in enumerate(distancias, 1)
-                          if d < self.distancia_minima]
-            if len(candidatos) == 1:
-                indice = candidatos[0]
-            elif candidatos:
-                # Más de un tronco próximo: no asignar maleza a ciegas.
-                self.detecciones.append((time.monotonic(), None))
-                continue
-            elif len(self.arboles) < self.meta_arboles:
-                self.arboles.append((x, y))
-                indice = len(self.arboles)
-                self.get_logger().info(
-                    f'Árbol {indice}/{self.meta_arboles} registrado: x={x:.3f}, y={y:.3f}'
-                )
-                self.guardar_xml()
-                self.guardar_trayectoria()
-            else:
-                self.detecciones.append((time.monotonic(), None))
-                continue
-
-            # Misma base temporal para LiDAR, stop_mov y MAPIR.
-            self.detecciones.append((time.monotonic(), indice))
+            self.detecciones.append((ahora, x, y))
 
     # ================================================================
     # MALEZA: ASOCIAR MAPIR AL TRONCO DE LA PARADA ACTUAL
     # ================================================================
     def stop_mov_callback(self, msg: Bool):
-        if not msg.data or self.stop_total or self.brazo_ocupado:
+        if not msg.data or not self.rutina_en_marcha or self.stop_total or self.brazo_ocupado:
             return
         if self.inspeccion is not None:
             return
@@ -217,13 +196,38 @@ class GeneradorMapa(Node):
         transcurrido = ahora - d['inicio']
         # Pequeña espera: el orden de recepción entre tópicos puede variar.
         if not d['asociada'] and transcurrido >= 0.15:
-            candidatos = {i for t, i in self.detecciones
-                          if d['inicio'] - 0.5 <= t <= d['inicio'] + 0.15}
-            if len(candidatos) != 1 or None in candidatos:
+            lookback = max(2.0, self.t_delay_detencion + 1.2)
+            recientes = [
+                (x, y) for t, x, y in self.detecciones
+                if d['inicio'] - lookback <= t <= d['inicio'] + 0.15
+            ]
+            if not recientes:
                 self.inspeccion = None
-                self.get_logger().warn('Parada sin asociación LiDAR única: maleza no verificada.')
+                self.get_logger().warn('Parada sin detección LiDAR reciente: árbol no registrado.')
                 return
-            d['indice'] = candidatos.pop()
+
+            x, y = recientes[-1]
+            distancias = [math.hypot(x - ax, y - ay) for ax, ay in self.arboles]
+            candidatos = [i for i, dist in enumerate(distancias, 1)
+                          if dist < self.distancia_minima]
+            if len(candidatos) == 1:
+                indice = candidatos[0]
+            elif candidatos:
+                self.inspeccion = None
+                return
+            elif len(self.arboles) < self.meta_arboles:
+                self.arboles.append((x, y))
+                indice = len(self.arboles)
+                self.get_logger().info(
+                    f'Árbol {indice}/{self.meta_arboles} registrado: x={x:.3f}, y={y:.3f}'
+                )
+                self.guardar_xml()
+                self.guardar_trayectoria()
+            else:
+                self.inspeccion = None
+                return
+
+            d['indice'] = indice
             d['asociada'] = True
             # Una parada posterior no debe borrar un positivo ya registrado.
             if self.maleza.get(d['indice']) is True:
@@ -269,6 +273,8 @@ class GeneradorMapa(Node):
 
     def velocidad_callback(self, msg: Twist):
         ahora = time.monotonic()
+        if abs(msg.linear.x) >= 1e-4 and not self.stop_total:
+            self.rutina_en_marcha = True
         # Un cmd_vel anterior a STOP_MOV puede llegar ligeramente después.
         if (self.inspeccion is not None and abs(msg.linear.x) >= 1e-4
                 and ahora - self.inspeccion['inicio'] >= 0.15):

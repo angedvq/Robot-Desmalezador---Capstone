@@ -33,6 +33,7 @@ def generate_launch_description():
     tiempo_calibracion_bomba = LaunchConfiguration('tiempo_calibracion_bomba')
     tiempo_barrido_brazo = LaunchConfiguration('tiempo_barrido_brazo')
     tiempo_delay_brazo = LaunchConfiguration('tiempo_delay_brazo')
+    tiempo_delay_detencion = LaunchConfiguration('tiempo_delay_detencion')
     tiempo_verificacion_maleza = LaunchConfiguration('tiempo_verificacion_maleza')
     tiempo_brazo_extendido = LaunchConfiguration('tiempo_brazo_extendido')
     desplazamiento_brazo_mm = LaunchConfiguration('desplazamiento_brazo_mm')
@@ -87,6 +88,7 @@ def generate_launch_description():
             'tiempo_calibracion_bomba': tiempo_calibracion_bomba,
             'tiempo_barrido_brazo': tiempo_barrido_brazo,
             'tiempo_delay_brazo': tiempo_delay_brazo,
+            'tiempo_delay_detencion': ParameterValue(tiempo_delay_detencion, value_type=float),
             'tiempo_verificacion_maleza': tiempo_verificacion_maleza,
             'tiempo_brazo_extendido': tiempo_brazo_extendido,
             'desplazamiento_brazo_mm': desplazamiento_brazo_mm,
@@ -208,6 +210,11 @@ def generate_launch_description():
             'tiempo_barrido_brazo',
             default_value='3.0',
             description='Tiempo que el robot avanza con el brazo extendido realizando el barrido (s)',
+        ),
+        DeclareLaunchArgument(
+            'tiempo_delay_detencion',
+            default_value='0.5',
+            description='Delay de avance tras detectar un árbol antes de detenerse (s)',
         ),
         DeclareLaunchArgument(
             'tiempo_delay_brazo',
@@ -434,7 +441,11 @@ def generate_launch_description():
             package='sensado',
             executable='mapas_ieee1873',
             name='mapas_ieee1873',
-            parameters=[{'meta_arboles': meta_arboles}],
+            parameters=[{
+                'meta_arboles': meta_arboles,
+                'tiempo_verificacion_maleza': ParameterValue(tiempo_verificacion_maleza, value_type=float),
+                'tiempo_delay_detencion': ParameterValue(tiempo_delay_detencion, value_type=float),
+            }],
             output='screen',
         ),
 
