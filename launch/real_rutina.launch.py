@@ -25,6 +25,7 @@ def generate_launch_description():
     max_grados_rumbo = LaunchConfiguration('max_grados_rumbo')
     slew_rate_deg = LaunchConfiguration('slew_rate_deg')
     alpha_dist = LaunchConfiguration('alpha_dist')
+    lookahead_max = LaunchConfiguration('lookahead_max')
     umbral_angulo_lento = LaunchConfiguration('umbral_angulo_lento')
     umbral_angulo_reanudar = LaunchConfiguration('umbral_angulo_reanudar')
     meta_arboles = LaunchConfiguration('meta_arboles')
@@ -172,6 +173,11 @@ def generate_launch_description():
             'alpha_dist',
             default_value='0.40',
             description='Factor del filtro exponencial aplicado a la distancia lateral al tronco (0.0 a 1.0)',
+        ),
+        DeclareLaunchArgument(
+            'lookahead_max',
+            default_value='3.0',
+            description='Distancia máxima frontal de lookahead del LiDAR para guiado PID (m)',
         ),
         DeclareLaunchArgument(
             'umbral_angulo_lento',
@@ -340,6 +346,7 @@ def generate_launch_description():
             package='sensado',
             executable='real_cf_deteccion_troncos',
             name='real_cf_deteccion_troncos',
+            parameters=[{'lookahead_max': ParameterValue(lookahead_max, value_type=float)}],
             output='screen',
         ),
 

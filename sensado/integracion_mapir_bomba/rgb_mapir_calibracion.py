@@ -299,6 +299,10 @@ class RgbMapirCalibracion(Node):
             self._pid_ultimo = None
             self._pid_ts = 0.0
             self._pid_ganancias_pendientes = None
+            self._lookahead_actual = None
+            self.sub_lookahead = self.create_subscription(
+                Float32, '/lidar/lookahead_actual', self._lookahead_actual_callback, 10
+            )
             self.sub_pid_debug = self.create_subscription(
                 String, '/navegacion/pid_debug', self._pid_debug_callback, 10
             )
@@ -510,6 +514,10 @@ class RgbMapirCalibracion(Node):
         with self._lock_web:
             self._ultima_dist_lateral = float(msg.data)
 
+    def _lookahead_actual_callback(self, msg: Float32):
+        with self._lock_web:
+            self._lookahead_actual = float(msg.data)
+
     def _reporte_final_callback(self, msg: String):
         with self._lock_web:
             self._reporte_final = str(msg.data)
@@ -548,8 +556,15 @@ class RgbMapirCalibracion(Node):
         with self._lock_web:
             pid = self._pid_ultimo
             pid_edad = (time.time() - self._pid_ts) if self._pid_ts > 0 else None
+            lookahead = self._lookahead_actual
 
-        return {'markers': markers_json, 'dist_lateral': dist_lat, 'pid': pid, 'pid_edad_s': pid_edad}
+        return {
+            'markers': markers_json,
+            'dist_lateral': dist_lat,
+            'pid': pid,
+            'pid_edad_s': pid_edad,
+            'lookahead': lookahead,
+        }
 
     def _pid_debug_callback(self, msg: String):
         """[EXPERIMENTAL] Guarda el último dato del PID de rumbo publicado por la rutina."""
@@ -568,19 +583,24 @@ class RgbMapirCalibracion(Node):
         """[EXPERIMENTAL] Guarda las ganancias pedidas desde la web (las publica el timer del nodo)."""
         if not isinstance(data, dict):
             return
-        limpio = {}
         if data.get('reset'):
-            limpio['reset'] = True
-        else:
-            for k in ('kp', 'ki', 'kd'):
-                if k in data:
-                    try:
-                        limpio[k] = float(data[k])
-                    except (TypeError, ValueError):
-                        pass
+            with self._lock_web:
+                self._pid_ganancias_pendientes = {'reset': True}
+            return
+
+        limpio = {}
+        for k in ('kp', 'ki', 'kd', 'lookahead'):
+            if k in data:
+                try:
+                    limpio[k] = float(data[k])
+                except (TypeError, ValueError):
+                    pass
         if limpio:
             with self._lock_web:
-                self._pid_ganancias_pendientes = limpio
+                if isinstance(self._pid_ganancias_pendientes, dict) and not self._pid_ganancias_pendientes.get('reset'):
+                    self._pid_ganancias_pendientes.update(limpio)
+                else:
+                    self._pid_ganancias_pendientes = limpio
 
     def _publicar_pid_ganancias_pendientes(self):
         with self._lock_web:

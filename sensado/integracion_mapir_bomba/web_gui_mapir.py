@@ -124,9 +124,11 @@ _HTML_PAGE = """<!DOCTYPE html>
         <input id="pid_ki" type="range" min="0" max="30" step="0.1" value="5"></div>
       <div class="card"><label>kd <span id="v_pid_kd">—</span></label>
         <input id="pid_kd" type="range" min="0" max="50" step="0.1" value="5"></div>
+      <div class="card"><label>lookahead (m) <span id="v_pid_lookahead">—</span></label>
+        <input id="pid_lookahead" type="range" min="1.5" max="4.0" step="0.1" value="3.0"></div>
     </div>
     <div class="btns">
-      <button class="b-recal" id="pid_reset">Restaurar kp/ki/kd iniciales</button>
+      <button class="b-recal" id="pid_reset">Restaurar kp/ki/kd/lookahead iniciales</button>
     </div>
   </div>
 
@@ -373,10 +375,11 @@ refrescarEstado();
 <script>
 // ===== [EXPERIMENTAL] PID de rumbo en la pestaña LiDAR =====
 // Bloque separado: si falla, no afecta al resto de la página.
-const PID_GAN = ["kp", "ki", "kd"];
+const PID_GAN = ["kp", "ki", "kd", "lookahead"];
 let pidEditando = false;
 let pidUltimoCambio = 0;
 let pidGanInicial = null;
+let pidLookaheadInicial = null;
 let pidTimer = null;
 
 function pidNum(v, dec) {
@@ -390,6 +393,12 @@ function pidPonerSlider(k, v) {
 
 function actualizarPidLidar(d) {
   document.getElementById("pid_v_dist").textContent = pidNum(d.dist_lateral, 3);
+  if (d.lookahead !== null && d.lookahead !== undefined && isFinite(d.lookahead)) {
+    if (pidLookaheadInicial === null) pidLookaheadInicial = Number(d.lookahead);
+    if (!pidEditando && Date.now() - pidUltimoCambio > 1500) {
+      pidPonerSlider("lookahead", d.lookahead);
+    }
+  }
   const p = d.pid;
   if (!p) return;
   document.getElementById("pid_v_p").textContent = pidNum(p.p, 2);
@@ -401,7 +410,7 @@ function actualizarPidLidar(d) {
   // ni justo después de un cambio, para que el slider no "rebote").
   const fresco = (d.pid_edad_s !== null && d.pid_edad_s <= 1.0);
   if (p.gan && fresco && !pidEditando && Date.now() - pidUltimoCambio > 1500) {
-    PID_GAN.forEach(k => { if (p.gan[k] !== undefined) pidPonerSlider(k, p.gan[k]); });
+    ["kp", "ki", "kd"].forEach(k => { if (p.gan[k] !== undefined) pidPonerSlider(k, p.gan[k]); });
   }
 }
 
@@ -427,7 +436,8 @@ PID_GAN.forEach(k => {
 
 document.getElementById("pid_reset").addEventListener("click", () => {
   pidEnviar({reset: true});
-  if (pidGanInicial) PID_GAN.forEach(k => { if (pidGanInicial[k] !== undefined) pidPonerSlider(k, pidGanInicial[k]); });
+  if (pidGanInicial) ["kp", "ki", "kd"].forEach(k => { if (pidGanInicial[k] !== undefined) pidPonerSlider(k, pidGanInicial[k]); });
+  if (pidLookaheadInicial !== null) pidPonerSlider("lookahead", pidLookaheadInicial);
 });
 </script>
 </body>

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+import json
 import math
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 from geometry_msgs.msg import PoseArray, Pose, Point
-from std_msgs.msg import Float32
+from std_msgs.msg import Float32, String
 from visualization_msgs.msg import Marker, MarkerArray
 import numpy as np
 from sklearn.cluster import DBSCAN
@@ -63,7 +64,8 @@ def circfit_HyperSVD(XY):
 
 
 def detectar_troncos(angles,ranges,range_min_msg,range_max_msg,fov_busqueda_min,fov_busqueda_max,fov_disparo_min,
-                     fov_disparo_max,roi_min_dist,roi_max_dist,radio_min,radio_max,dbscan_eps=0.15,dbscan_min_samples=4):
+                     fov_disparo_max,roi_min_dist,roi_max_dist,radio_min,radio_max,dbscan_eps=0.15,dbscan_min_samples=4,
+                     lookahead_max=3.0):
     """
     Procesa dos zonas de deteccion:
     1. Zona diagonal/lookahead:
@@ -152,9 +154,9 @@ def detectar_troncos(angles,ranges,range_min_msg,range_max_msg,fov_busqueda_min,
         if en_disparo:
             candidatos_disparo.append((dist_to_center, x_robot, y_robot, r, cx_l, cy_l))
 
-        # Para el guiado lateral a 0.70 m consideramos únicamente troncos por delante
-        # del LiDAR (0.25 m <= x_robot <= 2.0 m), dejando los últimos 25 cm para pasar recto
-        if 0.25 <= x_robot <= 2.0:
+        # Para el guiado lateral consideramos únicamente troncos por delante
+        # del LiDAR (0.25 m <= x_robot <= lookahead_max), dejando los últimos 25 cm para pasar recto
+        if 0.25 <= x_robot <= lookahead_max:
             # Guardar a que distancia lateral se encuentra el arbol
             candidatos_guia.append((dist_to_center, x_robot, y_robot, r, cx_l, cy_l))
 
@@ -193,6 +195,7 @@ class RealPercepcionTroncos(Node):
         # Distancias y radios válidos de tronco (m)
         self.declare_parameter('roi_min_dist', 0.15)
         self.declare_parameter('roi_max_dist', 2.50)
+        self.declare_parameter('lookahead_max', 3.0)
         self.declare_parameter('radio_tronco_min', 0.05)
         self.declare_parameter('radio_tronco_max', 0.18)
 
@@ -206,6 +209,9 @@ class RealPercepcionTroncos(Node):
         self.fov_busqueda_max = np.deg2rad(float(self.get_parameter('fov_busqueda_max_deg').value))
         self.roi_min_dist = float(self.get_parameter('roi_min_dist').value)
         self.roi_max_dist = float(self.get_parameter('roi_max_dist').value)
+        self.roi_max_dist_base = self.roi_max_dist
+        self.lookahead_max = max(0.5, min(4.0, float(self.get_parameter('lookahead_max').value)))
+        self._lookahead_inicial = self.lookahead_max
         self.radio_min = float(self.get_parameter('radio_tronco_min').value)
         self.radio_max = float(self.get_parameter('radio_tronco_max').value)
         self.required_detections = int(self.get_parameter('required_detections').value)
@@ -216,12 +222,14 @@ class RealPercepcionTroncos(Node):
         # Suscriptores y Publicadores
         # ---------------------------------------------------------------------
         self.scan_sub = self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
+        self.create_subscription(String, '/navegacion/pid_ganancias', self._lookahead_web_callback, 10)
 
         # Publica PoseArray al confirmar un tronco en el costado izquierdo 
         self.pose_pub = self.create_publisher(PoseArray, '/arboles_detectados', 10)
 
         # Publica la distancia perpendicular (m) al tronco para mantener los 0.7 m
         self.dist_lat_pub = self.create_publisher(Float32, '/lidar/distancia_tronco_lateral', 10)
+        self.lookahead_pub = self.create_publisher(Float32, '/lidar/lookahead_actual', 10)
 
         # Marcadores 3D para RViz
         self.marker_pub = self.create_publisher(MarkerArray, '/tree_markers', 10)
@@ -230,12 +238,37 @@ class RealPercepcionTroncos(Node):
             f"real_cf_deteccion_troncos iniciado | Disparo: "
             f"[{np.rad2deg(self.fov_disparo_min):.0f}°, {np.rad2deg(self.fov_disparo_max):.0f}°] | "
             f"Guiado: [{np.rad2deg(self.fov_busqueda_min):.0f}°, {np.rad2deg(self.fov_busqueda_max):.0f}°] | "
-            f"Radio tronco: [{self.radio_min:.2f}, {self.radio_max:.2f}] m"
+            f"Lookahead: {self.lookahead_max:.2f} m | Radio tronco: [{self.radio_min:.2f}, {self.radio_max:.2f}] m"
         )
+
+    def _lookahead_web_callback(self, msg: String):
+        try:
+            datos = json.loads(msg.data)
+        except Exception:
+            return
+        if not isinstance(datos, dict):
+            return
+        if datos.get('reset'):
+            nuevo = self._lookahead_inicial
+        elif 'lookahead' in datos:
+            try:
+                val = float(datos['lookahead'])
+            except (TypeError, ValueError):
+                return
+            if not math.isfinite(val):
+                return
+            nuevo = max(0.5, min(4.0, val))
+        else:
+            return
+
+        if abs(nuevo - self.lookahead_max) >= 1e-3:
+            self.lookahead_max = nuevo
+            self.get_logger().info(f"[LIDAR WEB] Lookahead actualizado -> {self.lookahead_max:.2f} m")
 
     def scan_callback(self, msg: LaserScan):
         angles = msg.angle_min + np.arange(len(msg.ranges)) * msg.angle_increment
         ranges = np.array(msg.ranges, dtype=float)
+        roi_max_efectivo = max(self.roi_max_dist_base, self.lookahead_max + 0.5)
 
         info = detectar_troncos(
             angles=angles,
@@ -247,10 +280,15 @@ class RealPercepcionTroncos(Node):
             fov_disparo_min=self.fov_disparo_min,
             fov_disparo_max=self.fov_disparo_max,
             roi_min_dist=self.roi_min_dist,
-            roi_max_dist=self.roi_max_dist,
+            roi_max_dist=roi_max_efectivo,
             radio_min=self.radio_min,
             radio_max=self.radio_max,
+            lookahead_max=self.lookahead_max,
         )
+
+        msg_lh = Float32()
+        msg_lh.data = float(self.lookahead_max)
+        self.lookahead_pub.publish(msg_lh)
 
         # Publicar distancia lateral al tronco (o NaN si estamos en un espacio vacio)
         msg_dist = Float32()
@@ -315,7 +353,7 @@ class RealPercepcionTroncos(Node):
             self._crear_cono_fov_rviz(
                 stamp, frame_id, m_id=100,
                 ang_min=self.fov_busqueda_min, ang_max=self.fov_busqueda_max,
-                radio=2.0, r=0.0, g=0.75, b=1.0, a=0.35, ns='fov_guiado_amplio'
+                radio=self.lookahead_max, r=0.0, g=0.75, b=1.0, a=0.35, ns='fov_guiado_amplio'
             )
         )
         marker_array.markers.append(
