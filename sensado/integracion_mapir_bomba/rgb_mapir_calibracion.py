@@ -259,6 +259,11 @@ class RgbMapirCalibracion(Node):
         self.ultimo_i87 = 0.0
         self.muestras_panel = []
         self.aviso_guardado_hasta = 0.0
+        self._pid_ultimo = None
+        self._pid_ts = 0.0
+        self._pid_ganancias_pendientes = None
+        self._lookahead_actual = None
+        self._pid_guardado = {}
 
         # Cargar automáticamente los últimos parámetros guardados en JSON si existen
         self._cargar_calibracion_json(silencioso=self.esperar_habilitacion_rutina)
@@ -296,10 +301,6 @@ class RgbMapirCalibracion(Node):
                 String, '/rutina/reporte_final', self._reporte_final_callback, 10
             )
             # [EXPERIMENTAL] Valores del PID de rumbo (último dato) y ajuste kp/ki/kd desde la web
-            self._pid_ultimo = None
-            self._pid_ts = 0.0
-            self._pid_ganancias_pendientes = None
-            self._lookahead_actual = None
             self.sub_lookahead = self.create_subscription(
                 Float32, '/lidar/lookahead_actual', self._lookahead_actual_callback, 10
             )
@@ -395,6 +396,12 @@ class RgbMapirCalibracion(Node):
                 self.ultimo_i51 = float(datos['i51'])
             if 'i87' in datos:
                 self.ultimo_i87 = float(datos['i87'])
+            for k in ('kp', 'ki', 'kd', 'lookahead'):
+                if k in datos:
+                    try:
+                        self._pid_guardado[k] = float(datos[k])
+                    except (TypeError, ValueError):
+                        pass
 
             if not silencioso:
                 self.get_logger().info(
@@ -411,9 +418,8 @@ class RgbMapirCalibracion(Node):
         except Exception as e:
             self.get_logger().warn(f"No se pudo cargar {RGB_CALIB_FILE_PATH}: {e}")
 
-    def _guardar_calibracion_json(self):
-        try:
-            os.makedirs(os.path.dirname(RGB_CALIB_FILE_PATH), exist_ok=True)
+    def _construir_dict_parametros(self) -> dict:
+        with self._lock_web:
             datos = {
                 'umbral_verde': int(self.umbral_verde),
                 'factor_luz_pct': int(self.factor_luz_pct),
@@ -428,9 +434,29 @@ class RgbMapirCalibracion(Node):
                 'i51': round(self.ultimo_i51, 1),
                 'i87': round(self.ultimo_i87, 1),
             }
+            gan = (self._pid_ultimo or {}).get('gan') if isinstance(self._pid_ultimo, dict) else None
+            for k in ('kp', 'ki', 'kd'):
+                val = gan.get(k) if isinstance(gan, dict) and k in gan else self._pid_guardado.get(k)
+                if val is not None:
+                    datos[k] = round(float(val), 2)
+            lh = self._lookahead_actual if self._lookahead_actual is not None else self._pid_guardado.get('lookahead')
+            if lh is not None:
+                datos['lookahead'] = round(float(lh), 2)
+        return datos
+
+    def _guardar_calibracion_json(self):
+        try:
+            os.makedirs(os.path.dirname(RGB_CALIB_FILE_PATH), exist_ok=True)
+            datos = self._construir_dict_parametros()
             with open(RGB_CALIB_FILE_PATH, 'w', encoding='utf-8') as f:
                 json.dump(datos, f, indent=2)
             self.aviso_guardado_hasta = time.time() + 2.5
+            pid_str = ""
+            if any(k in datos for k in ('kp', 'ki', 'kd', 'lookahead')):
+                pid_str = (
+                    f"\n   Trayectoria    : kp={datos.get('kp', '-')} | ki={datos.get('ki', '-')} | "
+                    f"kd={datos.get('kd', '-')} | lookahead={datos.get('lookahead', '-')} m"
+                )
             self.get_logger().info(
                 f"\n============================================================\n"
                 f" [PARÁMETROS RGB MAPIR GUARDADOS EN JSON]\n"
@@ -439,7 +465,7 @@ class RgbMapirCalibracion(Node):
                 f"   Balance Blanco: gain_R={self.gain_r:.2f}, gain_B={self.gain_b:.2f}\n"
                 f"   ROI           : {self.roi_ancho_cm:.1f} x {self.roi_alto_cm:.1f} cm\n"
                 f"   Min Ancho/Alto: {self.min_ancho_cm:.1f} x {self.min_alto_cm:.1f} cm\n"
-                f"   Área Mínima   : {self.area_min_px} px\n"
+                f"   Área Mínima   : {self.area_min_px} px{pid_str}\n"
                 f"============================================================"
             )
         except Exception as e:
@@ -597,6 +623,7 @@ class RgbMapirCalibracion(Node):
                     pass
         if limpio:
             with self._lock_web:
+                self._pid_guardado.update(limpio)
                 if isinstance(self._pid_ganancias_pendientes, dict) and not self._pid_ganancias_pendientes.get('reset'):
                     self._pid_ganancias_pendientes.update(limpio)
                 else:
@@ -612,22 +639,7 @@ class RgbMapirCalibracion(Node):
             self.pub_pid_ganancias.publish(msg)
 
     def _obtener_json_parametros_web(self) -> bytes:
-        with self._lock_web:
-            datos = {
-                'umbral_verde': int(self.umbral_verde),
-                'factor_luz_pct': int(self.factor_luz_pct),
-                'roi_ancho_cm': round(float(self.roi_ancho_cm), 2),
-                'roi_alto_cm': round(float(self.roi_alto_cm), 2),
-                'min_ancho_cm': round(float(self.min_ancho_cm), 2),
-                'min_alto_cm': round(float(self.min_alto_cm), 2),
-                'area_min_px': int(self.area_min_px),
-                'gain_b': round(float(self.gain_b), 3),
-                'gain_r': round(float(self.gain_r), 3),
-                'i23': round(self.ultimo_i23, 1),
-                'i51': round(self.ultimo_i51, 1),
-                'i87': round(self.ultimo_i87, 1),
-            }
-        return json.dumps(datos, indent=2).encode('utf-8')
+        return json.dumps(self._construir_dict_parametros(), indent=2).encode('utf-8')
 
     def _obtener_mapa_svg_web(self):
         dir_abs = os.path.dirname(os.path.abspath(__file__))
@@ -741,6 +753,9 @@ class RgbMapirCalibracion(Node):
                 self.ultimo_i51 = float(data['i51'])
             if 'i87' in data:
                 self.ultimo_i87 = float(data['i87'])
+
+        if any(k in data for k in ('kp', 'ki', 'kd', 'lookahead')):
+            self._recibir_pid_ganancias_web(data)
 
         archivo = data.get('_archivo')
         if archivo:
