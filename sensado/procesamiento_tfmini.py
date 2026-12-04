@@ -37,7 +37,7 @@ class TFMiniDetector(Node):
             )
         elif self.en_obstaculo:
             self.en_obstaculo = False
-            self.get_logger().info("Ruta frontal despejada.")
+            self.get_logger().info("Ruta frontal despejada")
             
         self.pub.publish(obstaculo)
 

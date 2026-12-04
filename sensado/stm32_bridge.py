@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import struct
 import time
 from collections import deque
@@ -5,118 +6,216 @@ from collections import deque
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Bool, Float32, Int32
 import serial
 
-# ===============================================
+# =============================================================================
 # Códigos de orden 
-# ===============================================
-SET_VEL = 0         # velocidad (m/s)
-SET_HEADING = 1     # rumbo objetivo (grados, +-180)
-RESET_TRACKING = 2  # reinicia el tracking de la IMU
-START_TRACKING = 3  # enciende la IMU y empieza a medir
-STOP_TRACKING = 4   # apaga la IMU mientras está detenido
-MOVE_STEPPER = 5    # desplazamiento stepper (cm)
-STOP_STEPPER = 6    # detiene el stepper
-START_BOMBA = 7     # enciende la bomba
-STOP_BOMBA = 8      # apaga la bomba
-STOP_ALL = 9        # detiene todo: movimiento, stepper y bomba
-START_MOV = 10      # inicia movimiento (m/s), fija rumbo actual y enciende tracking
-STOP_MOV = 11       # detiene movimiento, apaga tracking y pone velocidad en 0
+# =============================================================================
 
-ERRORES_STM32 = {
+SET_VEL = 0         # Fija velocidad de avance de referencia (m/s)
+SET_HEADING = 1     # Fija rumbo objetivo del robot (grados, rango +-180°)
+RESET_TRACKING = 2  # Reinicia el tracking de la IMU
+START_TRACKING = 3  # Enciende la IMU y empieza a medir sin borrar referencia 0°
+STOP_TRACKING = 4   # Apaga la IMU para no integrar deriva mientras está detenido
+MOVE_STEPPER = 5    # Mueve el brazo stepper (desplazamiento en cm: + extiende, - retrae)
+STOP_STEPPER = 6    # Detiene el stepper inmediatamente
+START_BOMBA = 7     # Enciende la bomba
+STOP_BOMBA = 8      # Apaga la bomba
+STOP_ALL = 9        # Detiene todo: ruedas, stepper y bomba
+START_MOV = 10      # Inicia movimiento (m/s), fija rumbo actual como 0° y enciende IMU
+STOP_MOV = 11       # Detiene solo las ruedas, mantiene rumbo actual y apaga IMU
+
+# Códigos recibidos desde la STM32 
+BRAZO_RETRAIDO = 3   # Brazo totalmente retraído 
+BRAZO_EXTENDIDO = 4  # Brazo totalmente extendido 
+
+MENSAJES_STM32 = {
     0: "Error de comunicación",
     1: "Caída de voltaje",
-    2: "Fallo bomba", # falta implementar
+    2: "Fallo bomba",
+    BRAZO_RETRAIDO: "Brazo totalmente retraído",
+    BRAZO_EXTENDIDO: "Brazo totalmente extendido",
 }
 
 
-def trama(orden, valor=0.0):
+def trama(orden: int, valor: float = 0.0) -> bytes:
     '''Convierte una orden y un numero decimal en un paquete de 4 bytes segun el protocolo de comunicacion'''
-
-    # Multiplica por 100 y empaqueta en binario little-endian
-    raw = max(-32767, min(32767, round(valor * 100)))
-    cuerpo = struct.pack('<Bh', orden, raw)
-    # Checksum XOR para integridad de datos
+    raw = max(-32767, min(32767, round(float(valor) * 100.0)))
+    cuerpo = struct.pack('<Bh', int(orden), int(raw))
     chk = cuerpo[0] ^ cuerpo[1] ^ cuerpo[2] ^ 0xA5
     return cuerpo + bytes([chk])
 
 
-class STM32Bridge(Node):
+class RealSTM32Bridge(Node):
     def __init__(self):
         super().__init__('stm32_bridge')
-        self.declare_parameter('port', '/dev/ttyAMA1')
-        self.uart = serial.Serial(self.get_parameter('port').value, 115200, timeout=0.0)
 
-        # Buffer para guardar temporalmente las respuestas que lleguen desde la stm32
+        self.declare_parameter('port', '/dev/ttyAMA1')
+        self.declare_parameter('baudrate', 115200)
+
+        port = str(self.get_parameter('port').value)
+        baudrate = int(self.get_parameter('baudrate').value)
+        self.uart = serial.Serial(port, baudrate, timeout=0.0)
+
+        # Buffer de recepción para tramas de error 
         self.rx_buf = bytearray()
 
-        # Variables de estado
+        # Estado interno
         self.velocidad = 0.0
         self.ultimo_rumbo = 0.0
-        self.ultimo_cmd = 0.0   # timestamp del ultimo comando recibido
+        self.ultimo_cmd = 0.0
         self.bomba_encendida = False
+        self.brazo_extendido_confirmado = False
+        self.retrayendo_brazo = False
         self.stop_solicitado = False
         self.en_movimiento = False
         self.primer_arranque = True
 
-        # Cola de tareas pendientes - deque() permite enviar tareas de forma consecutiva y ordenada para no saturar el puerto serial
-        # Arranque seguro: todo detenido, IMU reseteada en 0° y referencia inicial 0.0°
+        # Cola FIFO de órdenes pendientes prioritarias
+        # Al iniciar el nodo, nos aseguramos de que todo esté detenido y la IMU quede inicializada en 0.0°.
+        # deque() permite enviar tareas de forma consecutiva y ordenada para no saturar el puerto serial
         self.pendientes = deque([
             (STOP_ALL, 0.0),
             (RESET_TRACKING, 0.0),
             (SET_HEADING, 0.0),
         ])
 
-        # Suscriptores
+        # Suscriptores 
         self.create_subscription(Twist, '/cmd_vel', self.recibir_velocidad, 10)
         self.create_subscription(Bool, '/navegacion/stop', self.recibir_stop, 10)
+        self.create_subscription(Bool, '/navegacion/stop_mov', self.recibir_stop_mov, 10)
         self.create_subscription(Float32, '/navegacion/corregir_grados', self.recibir_correccion, 10)
         self.create_subscription(Bool, '/bomba', self.recibir_bomba, 10)
         self.create_subscription(Float32, '/brazo_mm', self.recibir_brazo, 10)
 
-        # Enviar una sola trama por ciclo. Ejecuta enviar_pendientes cada 0.05 segundos (20 Hz)
-        self.create_timer(0.05, self.enviar_pendiente)
+        # Publicador de confirmaciones del brazo desde la STM32 (3 = retraído, 4 = extendido)
+        self.pub_estado_brazo = self.create_publisher(Int32, '/stm32/estado_brazo', 10)
 
-        self.get_logger().info("Bridge STM32 iniciado en modo binario")
+        self.create_timer(0.05, self.enviar_pendiente) 
 
-    # ===============================================
+        self.get_logger().info(
+            f"stm32_bridge iniciado en {port} ({baudrate} bps)"
+        )
+
+    # =========================================================================
     # Callbacks
-    # ===============================================
-    def recibir_velocidad(self, msg):
-        # Extrae la velocidad de avance frontal desde /cmd/vel
-        self.velocidad = float(msg.linear.x)
+    # =========================================================================
+    def recibir_velocidad(self, msg: Twist):
+        nueva_vel = float(msg.linear.x)
+        cambio_vel = abs(nueva_vel - self.velocidad) >= 0.01
+        self.velocidad = nueva_vel
         self.ultimo_cmd = time.monotonic()
 
-    def recibir_stop(self, msg):
-        # Si se envia un Stop desde /navegacion/stop, se fuerza la velocidad a 0
-        self.stop_solicitado = bool(msg.data)
+        # Si recibe velocidad 0.0 mientras estaba en movimiento, encolar STOP_MOV inmediatamente
+        if abs(nueva_vel) < 1e-4 and self.en_movimiento:
+            self._detener_movimiento_ruedas()
+        # Si ya está en movimiento y la rutina cambia de régimen de velocidad
+        # encolar SET_VEL de inmediato para no esperar a que se vacíe la cola de SET_HEADING.
+        elif self.en_movimiento and not self.stop_solicitado and abs(nueva_vel) >= 1e-4 and cambio_vel:
+            self.pendientes.appendleft((SET_VEL, self.velocidad))
+
+    def _detener_movimiento_ruedas(self):
+        """Encola STOP_MOV + RESET_TRACKING al frente para frenar las ruedas de inmediato"""
+        self.velocidad = 0.0
+        self.en_movimiento = False
+        self.ultimo_rumbo = 0.0
+        ordenes_mov = (SET_VEL, SET_HEADING, START_TRACKING, START_MOV)
+        self.pendientes = deque(cmd for cmd in self.pendientes if cmd[0] not in ordenes_mov)
+        self.pendientes.appendleft((RESET_TRACKING, 0.0))
+        self.pendientes.appendleft((STOP_MOV, 0.0))
+
+    def recibir_stop_mov(self, msg: Bool):
+        self.ultimo_cmd = time.monotonic()
+        if bool(msg.data):
+            self._detener_movimiento_ruedas()
+
+    def recibir_stop(self, msg: Bool):
+        nuevo_stop = bool(msg.data)
         self.ultimo_cmd = time.monotonic()
 
-        if self.stop_solicitado:
+        # Si se activa el STOP de emergencia, encolar STOP_All al frente
+        if nuevo_stop and not self.stop_solicitado:
             self.velocidad = 0.0
+            self.en_movimiento = False
+            self.bomba_encendida = False
+            self.pendientes.clear()
+            self.pendientes.appendleft((STOP_ALL, 0.0))
 
-    def recibir_correccion(self, msg):
-        # Recibe los grados que el robot debe corregir desde /navegacion/corregir_grados (con un max de 180° para no saturar)
+        self.stop_solicitado = nuevo_stop
+
+    def recibir_correccion(self, msg: Float32):
+        """ Recibe el rumbo objetivo desde /navegacion/corregir_grados"""
+
+        # max de 180° para no saturar
         self.ultimo_rumbo = max(-180.0, min(180.0, float(msg.data)))
+        self.ultimo_cmd = time.monotonic()
 
-        # Se agrega la correccion de grados a la cola de tareas pendientes solo si el robot está en movimiento
         if self.en_movimiento and not self.stop_solicitado:
             self.pendientes.append((SET_HEADING, self.ultimo_rumbo))
 
-    def recibir_bomba(self, msg):
-        # Si recibe la orden de encender la bomba desde /bomba, la enciende. Caso contrario la manteniene apagada
-        self.bomba_encendida = bool(msg.data)
-        self.pendientes.append((START_BOMBA if self.bomba_encendida else STOP_BOMBA, 0.0))
+    def recibir_bomba(self, msg: Bool):
+        """
+        Enciende o apaga la bomba. Por seguridad, solo permite encender la bomba si 
+        la STM32 ya confirmó que el brazo está totalmente extendido
+        """
+        solicita_encender = bool(msg.data)
+        self.ultimo_cmd = time.monotonic()
 
-    def recibir_brazo(self, msg):
-        # Mueve el brazo segun la orden desde /brazo_mm. Se divide en 10 para que sea en cms
-        self.pendientes.append((MOVE_STEPPER, float(msg.data) / 10.0))
+        if solicita_encender:
+            if not self.brazo_extendido_confirmado:
+                self.get_logger().warn("[BOMBA] Solicitud de encender bomba rechazada: el brazo NO está extendido")
+                return
+            self.bomba_encendida = True
+            self.pendientes.append((START_BOMBA, 0.0))
+            self.get_logger().info("Orden bomba añadida: ENCENDER (START_Bomba)")
+        else:
+            self.bomba_encendida = False
+            self.pendientes.append((STOP_BOMBA, 0.0))
+            self.get_logger().info("Orden bomba añadida: APAGAR (STOP_Bomba)")
 
-    # ===============================================
-    # Checkeo de errores
-    # ===============================================
-    def _leer_errores_stm32(self):
+    def recibir_brazo(self, msg: Float32):
+        """
+        Recibe orden de movimiento del brazo desde /brazo_mm y la convierte a centímetros 
+        - Valor positivo: Extiende el brazo hasta fin de carrera.
+        - Valor negativo: Retrae el brazo hasta fin de carrera.
+        """
+        self.ultimo_cmd = time.monotonic()
+        desplazamiento_mm = float(msg.data)
+
+        # Si el brazo se va a retraer o detener, invalida inmediatamente el estado de brazo extendido
+        # y asegura que la bomba quede apagada antes de retraer
+        if desplazamiento_mm <= 1e-3:
+            self.brazo_extendido_confirmado = False
+            if self.bomba_encendida:
+                self.bomba_encendida = False
+                self.pendientes.append((STOP_BOMBA, 0.0))
+
+        # Si el valor de extension del brazo se acerca a 0, abortar movimiento
+        if abs(desplazamiento_mm) < 1e-3:
+            self.retrayendo_brazo = False
+            self.pendientes.append((STOP_STEPPER, 0.0))
+        else:
+            if desplazamiento_mm > 0.0:
+                self.brazo_extendido_confirmado = False
+                self.retrayendo_brazo = False
+            else:
+                self.retrayendo_brazo = True
+            desplazamiento_cm = desplazamiento_mm / 10.0
+            self.pendientes.append((MOVE_STEPPER, desplazamiento_cm))
+            accion = "EXTENDER" if desplazamiento_cm > 0.0 else "RETRAER"
+            self.get_logger().info(f"Orden brazo añadida: {accion} (MOVE_Stepper = {desplazamiento_cm:+.1f} cm)")
+
+    # =========================================================================
+    # Lectura de mensajes y diagnósticos enviados por la STM32
+    # =========================================================================
+    def _leer_mensajes_stm32(self):
+        """
+        Lee paquetes de 2 bytes enviados desde la STM32:
+        - 0, 1, 2: Errores de la STM32 (ejecuta STOP_All).
+        - 3: Brazo totalmente retraído
+        - 4: Brazo totalmente extendido
+        """
         try:
             waiting = self.uart.in_waiting
             if waiting > 0:
@@ -126,69 +225,91 @@ class STM32Bridge(Node):
 
         while len(self.rx_buf) >= 2:
             b0, b1 = self.rx_buf[0], self.rx_buf[1]
-            if (b0 ^ 0xA5) == b1 and b0 in ERRORES_STM32:
-                self.get_logger().error(
-                    f"STM32 reportó STOP_All por error ({b0}): {ERRORES_STM32[b0]}"
-                )
+            print(b0,b1)
+            if (b0 ^ 0xA5) == b1 and b0 in MENSAJES_STM32:
+                if b0 in (BRAZO_RETRAIDO, BRAZO_EXTENDIDO):
+                    if b0 == BRAZO_EXTENDIDO:
+                        self.brazo_extendido_confirmado = True
+                        self.retrayendo_brazo = False
+                    elif b0 == BRAZO_RETRAIDO:
+                        # Ignorar mensaje de BRAZO_RETRAIDO por vibración (falsos positivos) si no se ordenó retraer
+                        if not self.retrayendo_brazo:
+                            del self.rx_buf[:2]
+                            continue
+                        self.brazo_extendido_confirmado = False
+                        self.bomba_encendida = False
+                        self.retrayendo_brazo = False
+                    self.get_logger().info(
+                        f"[STM32 -> RPi] Mensaje ({b0}): {MENSAJES_STM32[b0]}"
+                    )
+                    msg_brazo = Int32()
+                    msg_brazo.data = int(b0)
+                    self.pub_estado_brazo.publish(msg_brazo)
+                else:
+                    self.get_logger().error(
+                        f"[STM32 -> RPi] Error ({b0}): {MENSAJES_STM32[b0]} (STOP_All)"
+                    )
                 del self.rx_buf[:2]
+                #print(b0)
             else:
                 del self.rx_buf[:1]
+                #print("error catastrofico")
 
-    # ===============================================
-    # Bucle Principal
-    # ===============================================
+    # =========================================================================
+    # Loop principal
+    # =========================================================================
     def enviar_pendiente(self):
-        self._leer_errores_stm32()
+        self._leer_mensajes_stm32()
 
         # Watchdog: Si dejan de llegar comandos de ROS (> 0.5 s), detener todo
-        if self.ultimo_cmd > 0.0 and (time.monotonic() - self.ultimo_cmd) > 0.5:
+        sin_comandos = (self.ultimo_cmd > 0.0 and (time.monotonic() - self.ultimo_cmd) > 0.6)
+
+        if sin_comandos:
             self.velocidad = 0.0
-            self.bomba_encendida = False
+            self.stop_solicitado = True
 
-        # Flag de detencion del robot. Ya sea por comando de stop recibido o por una caida hacia 0 en velocidad
-        debe_parar = self.stop_solicitado or abs(self.velocidad) < 1e-4
-
-        # Si el robot debe parar y está en movimiento
-        if debe_parar:
+        # ---------------------------------------------------------------------
+        # Parada total por obstáculo, fin o watchdog
+        # ---------------------------------------------------------------------
+        if self.stop_solicitado:
             if self.en_movimiento:
                 self.en_movimiento = False
-                # Limpiar órdenes de movimiento/rumbo en cola y enviar STOP_All 
-                ordenes_mov = (SET_VEL, SET_HEADING, START_TRACKING, START_MOV)
-                self.pendientes = deque(cmd for cmd in self.pendientes if cmd[0] not in ordenes_mov)
-
-                # Agregar al principio de la cola de tareas STOP_ALL (máx prioridad)
+                self.pendientes.clear()
                 self.pendientes.appendleft((STOP_ALL, 0.0))
 
-            # Si la cola tiene tareas, sacamos la primera. Si esta vacia se envia STOP_ALL
             orden, valor = (self.pendientes.popleft() if self.pendientes else (STOP_ALL, 0.0))
 
-        # Si el robot debe moverse
+        # ---------------------------------------------------------------------
+        # Parada de movimiento frente un árbol
+        # ---------------------------------------------------------------------
+        elif abs(self.velocidad) < 1e-4:
+            if self.en_movimiento:
+                self._detener_movimiento_ruedas()
+
+            # Si hay órdenes en cola las enviamos; si la cola está vacía, mantenemos STOP_Mov
+            orden, valor = (self.pendientes.popleft() if self.pendientes else (STOP_MOV, 0.0))
+
+        # ---------------------------------------------------------------------
+        # Robot avanzando hacia el siguiente árbol
+        # ---------------------------------------------------------------------
         else:
             if not self.en_movimiento:
                 self.en_movimiento = True
-                if self.primer_arranque:
-                    # Primer arranque desde reposo alineado a la pared: START_Mov fija 0° y enciende IMU
-                    self.primer_arranque = False
-                    self.pendientes.append((START_MOV, self.velocidad))
+                self.primer_arranque = False
+                # Llamar a START_MOV al reanudar tras cada árbol porque es la única
+                # orden del firmware STM32 que llama a UNBLOCK_Heading()
+                self.pendientes.append((START_MOV, self.velocidad))
+                self.pendientes.append((SET_HEADING, self.ultimo_rumbo))
 
-                    if abs(self.ultimo_rumbo) >= 0.01:
-                        self.pendientes.append((SET_HEADING, self.ultimo_rumbo))
-                else:
-                    # Reanudación tras obstáculo: encender IMU sin reiniciar la referencia de 0° original
-                    self.pendientes.append((START_TRACKING, 0.0))
-                    self.pendientes.append((SET_HEADING, self.ultimo_rumbo))
-                    self.pendientes.append((SET_VEL, self.velocidad))
-
-            # Sacamos la tarea de la fila. Si esta vacia enviamos la velocidad actual
             orden, valor = (self.pendientes.popleft() if self.pendientes else (SET_VEL, self.velocidad))
 
-        # Enviar orden a STM32
         try:
             self.uart.write(trama(orden, valor))
         except Exception as e:
-            self.get_logger().error(f"Error UART: {e}")
+            self.get_logger().error(f"Error escribiendo en UART STM32: {e}")
 
     def cerrar(self):
+        """Detiene todos los actuadores y cierra el puerto serial al apagar el nodo."""
         try:
             self.uart.write(trama(STOP_ALL, 0.0))
             time.sleep(0.02)
@@ -201,7 +322,7 @@ def main(args=None):
     rclpy.init(args=args)
     nodo = None
     try:
-        nodo = STM32Bridge()
+        nodo = RealSTM32Bridge()
         rclpy.spin(nodo)
     except KeyboardInterrupt:
         pass

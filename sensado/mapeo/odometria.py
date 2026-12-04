@@ -42,6 +42,10 @@ class Odometria(Node):
             self.recibir_rumbo, 10
         )
 
+        self.create_subscription(
+            Bool, '/navegacion/stop_mov', self.recibir_stop_mov, 10
+        )
+
         # Publicador de transformación TF
         self.tf_broadcaster = TransformBroadcaster(self)
 
@@ -63,6 +67,13 @@ class Odometria(Node):
             self.velocidad = 0.0
 
         self.actualizar_movimiento()
+
+    def recibir_stop_mov(self, msg: Bool):
+        if msg.data:
+            self.integrar_posicion()
+            self.velocidad = 0.0
+            self.actualizar_movimiento()
+            self.rumbo_relativo = 0.0
 
     def recibir_rumbo(self, msg: Float32):
         self.integrar_posicion()

@@ -1,0 +1,49 @@
+
+
+# Historial y objetos internos de Git (representa más del 90% de los archivos del repo)
+.git/
+.gitignore
+
+# Documentación binaria, diagramas y PDFs de referencia
+*.pdf
+*.png
+*.jpg
+*.jpeg
+
+# Modelos 3D y mundos de simulación (Gazebo / RViz) innecesarios en despliegue real
+#urdf/
+#worlds/
+#*.world
+#*.xacro
+#*.urdf
+
+# Artefactos de compilación de ROS 2 y cachés de Python (por si se generan localmente)
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+install/
+log/
+
+# Scripts antiguos o versiones previas superadas por los nodos 'real_*'
+sensado/cf_deteccion_troncos.py
+sensado/rutina_navegacion.py
+sensado/stm32_bridge.py
+sensado/test_modelo_ia.py
+sensado/real_test_pared.py
+sensado/real_control_pared.py
+sensado/control_pared.py
+sensado/control_pared_sim.py
+sensado/test_pared.py
+launch/navegacion_pared.launch.py
+#launch/sim_pared.launch.py
+#launch/sim_pared_nuevo.launch.py
+#launch/sim_rutina.launch.py
+launch/rutina.launch.py
+launch/sim.launch.py
+launch/real_pared.launch.py
+
+# Carpetas innecesarias
+#sensado/simulaciones
+#sensado/mapeo
+
