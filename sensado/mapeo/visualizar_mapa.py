@@ -1,9 +1,3 @@
-"""Dibuja los árboles del XML y la trayectoria estimada del JSON como SVG.
-
-Uso: python3 visualizar_mapa.py [carpeta_de_los_mapas]
-Por defecto, lee y escribe en la carpeta donde está este script.
-"""
-
 from pathlib import Path
 import html
 import json
@@ -11,10 +5,6 @@ import math
 import sys
 import xml.etree.ElementTree as ET
 
-
-# ============================================================
-# 1. RUTAS Y LECTURA DEL MAPA
-# ============================================================
 directorio = (
     Path(sys.argv[1]).expanduser().resolve()
     if len(sys.argv) > 1 else Path(__file__).resolve().parent
@@ -33,22 +23,25 @@ if archivo_xml.is_file():
         if e.tag.split('}')[-1] == 'point' and 'x' in e.attrib and 'y' in e.attrib
     ]
 else:
-    print(f'Aviso: no se encontró {archivo_xml.name}.')
+    print(f'Aviso: no se encontró {archivo_xml.name}')
 
 trayectoria = []
 estados = {}
+
 if archivo_json.is_file():
     with archivo_json.open(encoding='utf-8') as archivo:
         datos = json.load(archivo)
     if datos.get('marco') != 'odom':
-        raise SystemExit('El JSON debe usar el marco odom, igual que el mapa XML.')
+        raise SystemExit('El JSON debe usar el marco odom, igual que el mapa XML')
+    
     # Verificar que XML y JSON correspondan a la misma ejecución, si hay fecha.
     fecha_xml = raiz.find('.//creation_date') if archivo_xml.is_file() else None
     if fecha_xml is not None and datos.get('fecha_creacion') is not None:
         if fecha_xml.text != datos['fecha_creacion']:
-            raise SystemExit('XML y JSON pertenecen a ejecuciones distintas.')
+            raise SystemExit('XML y JSON pertenecen a ejecuciones distintas')
+        
     if datos.get('fecha_creacion') is None:
-        print('Aviso: JSON antiguo sin fecha; comprueba que sea de la misma prueba.')
+        print('JSON antiguo sin fecha; comprueba que sea de la misma prueba')
     for arbol in datos.get('arboles', []):
         i = int(arbol['id'])
         if 1 <= i <= len(puntos):
@@ -56,7 +49,8 @@ if archivo_json.is_file():
             if abs(x - float(arbol['x'])) <= 0.0001 and abs(y - float(arbol['y'])) <= 0.0001:
                 estados[i] = arbol.get('maleza')
             else:
-                print(f'Aviso: no coinciden las coordenadas del árbol {i}.')
+                print(f'Aviso: no coinciden las coordenadas del árbol {i}')
+
     if not puntos and not archivo_xml.is_file():
         puntos = [(float(a['x']), float(a['y'])) for a in datos.get('arboles', [])]
         estados = {i: a.get('maleza') for i, a in enumerate(datos.get('arboles', []), 1)}
@@ -64,17 +58,18 @@ if archivo_json.is_file():
         (float(p['x']), float(p['y']))
         for p in datos['trayectoria']
     ]
+
     if not trayectoria:
-        print('Aviso: el JSON no contiene posiciones de la trayectoria.')
+        print('el JSON no contiene posiciones de la trayectoria')
 else:
-    print(f'Aviso: no se encontró {archivo_json.name}. Solo se dibujarán los árboles.')
+    print(f'no se encontró {archivo_json.name}')
 
 if not puntos and not trayectoria:
-    raise SystemExit('No hay coordenadas de árboles ni de trayectoria para dibujar.')
+    raise SystemExit('No hay coordenadas de árboles ni de trayectoria para dibujar')
 
 
 # ============================================================
-# 2. ESCALA DEL PLANO XY
+# ESCALA DEL PLANO XY
 # ============================================================
 ancho, alto = 900, 540
 izquierda, derecha = 60, 855
@@ -99,7 +94,7 @@ def convertir(x, y):
 
 
 # ============================================================
-# 3. GENERAR LA VISUALIZACIÓN SVG
+# GENERAR LA VISUALIZACIÓN SVG
 # ============================================================
 svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{ancho}" height="{alto}" viewBox="0 0 {ancho} {alto}">']
 svg += [
@@ -120,11 +115,14 @@ svg += [
 # Retícula cada metro, dentro del área del gráfico
 for x in range(math.floor(min_x), math.ceil(max_x)+1):
     sx, _ = convertir(x, centro_y)
+
     if izquierda <= sx <= derecha:
         svg.append(f'<line x1="{sx:.2f}" y1="{arriba}" x2="{sx:.2f}" y2="{abajo}" stroke="#dbe3ec" stroke-width="1"/>')
         svg.append(f'<text x="{sx:.2f}" y="497" text-anchor="middle" font-family="Arial" font-size="12" fill="#597084">{x}</text>')
+
 for y in range(math.floor(min_y), math.ceil(max_y)+1):
     _, sy = convertir(centro_x, y)
+
     if arriba <= sy <= abajo:
         svg.append(f'<line x1="{izquierda}" y1="{sy:.2f}" x2="{derecha}" y2="{sy:.2f}" stroke="#dbe3ec" stroke-width="1"/>')
         svg.append(f'<text x="45" y="{sy+4:.2f}" text-anchor="end" font-family="Arial" font-size="12" fill="#597084">{y}</text>')
@@ -132,6 +130,7 @@ for y in range(math.floor(min_y), math.ceil(max_y)+1):
 # Trayectoria estimada: unir las muestras en orden temporal
 if trayectoria:
     recorrido = [convertir(x, y) for x, y in trayectoria]
+
     if len(recorrido) > 1:
         coords = ' '.join(f'{sx:.2f},{sy:.2f}' for sx, sy in recorrido)
         svg.append(f'<polyline points="{coords}" fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round"/>')
@@ -145,6 +144,7 @@ if trayectoria:
     svg.append(f'<text x="{sx:.2f}" y="{sy+20:.2f}" text-anchor="middle" font-family="Arial" font-size="12" fill="#1d4ed8">Inicio</text>')
     svg.append(f'<rect x="{fx-4:.2f}" y="{fy-4:.2f}" width="8" height="8" fill="#2563eb"/>')
     svg.append(f'<text x="{fx:.2f}" y="{fy-14:.2f}" text-anchor="middle" font-family="Arial" font-size="12" fill="#1d4ed8">Fin</text>')
+    
 else:
     svg.append('<text x="850" y="90" text-anchor="end" font-family="Arial" font-size="12" fill="#a16207">Sin datos de trayectoria</text>')
 

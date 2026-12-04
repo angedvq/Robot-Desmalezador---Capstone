@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""
-Nodo driver de captura para la cámara MAPIR Survey 2 Visible RGB en el robot real.
-
-Características principales:
-1. Búsqueda automática de puerto V4L2 (`video_port`, con fallback a `[video_port, 0, 1, 2, 3, 4]`).
-2. Minimización de latencia (`CAP_PROP_BUFFERSIZE = 1`).
-3. Opción configurable de bloqueo de Auto-Exposición y Auto-WB (`bloquear_auto_exposicion` /
-   `bloquear_exposicion`), o exposición libre si se pasa `false`.
-4. Reconexión automática ante micro-cortes USB.
-"""
-
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -86,7 +75,7 @@ class RgbMapirDriver(Node):
                 f"Exposición fijada: {self.cap.get(cv2.CAP_PROP_EXPOSURE):.1f}"
             )
         except Exception as e:
-            self.get_logger().warn(f"No se pudo bloquear auto-exposición V4L2: {e}")
+            self.get_logger().warn(f"No se pudo bloquear auto-exposición: {e}")
 
     def _bloquear_exposicion_callback(self, msg: Bool):
         if self.cap is None or not self.cap.isOpened():
@@ -100,7 +89,7 @@ class RgbMapirDriver(Node):
                 self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 3)
                 self.cap.set(cv2.CAP_PROP_AUTO_WB, 1)
                 self.exposicion_bloqueada = False
-                self.get_logger().info("[RGB MAPIR Driver] Auto-exposición reactivada.")
+                self.get_logger().info("[RGB MAPIR Driver] Auto-exposición reactivada")
             except Exception:
                 pass
 
@@ -153,14 +142,14 @@ class RgbMapirDriver(Node):
                 ancho_real = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 alto_real = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 self.get_logger().info(
-                    f"Cámara MAPIR Survey 2 RGB conectada en /dev/video{idx} "
+                    f"Cámara MAPIR conectada en /dev/video{idx} "
                     f"({ancho_real}x{alto_real} -> salida {self.frame_width}x{self.frame_height} @ {self.fps:.1f} FPS) | "
                     f"Bloqueo auto-exposición: {'ACTIVO' if self.bloquear_auto_exposicion else 'DESACTIVADO (libre)'}"
                 )
                 return True
 
         self.get_logger().error(
-            f"No se pudo abrir la cámara MAPIR Survey 2 RGB en los puertos {candidatos}. "
+            f"No se pudo abrir la cámara MAPIR en los puertos {candidatos}. "
             "Reintentando automáticamente..."
         )
         return False
@@ -198,7 +187,7 @@ class RgbMapirDriver(Node):
                 throttle_duration_sec=2.0,
             )
             if self.fallos_consecutivos >= 15:
-                self.get_logger().warn("Reiniciando conexión V4L2 con la cámara MAPIR RGB...")
+                self.get_logger().warn("Reiniciando conexión V4L2 con la cámara MAPIR...")
                 self._conectar_camara()
 
     def cerrar(self):

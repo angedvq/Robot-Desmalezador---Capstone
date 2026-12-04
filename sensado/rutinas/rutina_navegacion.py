@@ -7,13 +7,13 @@ from geometry_msgs.msg import Twist, PoseArray
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, Float32, Int32
 
-STM32_BRAZO_RETRAIDO = 3   # Código enviado por la STM32 cuando el brazo terminó de retraerse
-STM32_BRAZO_EXTENDIDO = 4  # Código enviado por la STM32 cuando el brazo terminó de extenderse
+STM32_BRAZO_RETRAIDO = 3
+STM32_BRAZO_EXTENDIDO = 4  
 
 
 class RealRutinaNavegacion(Node):
     def __init__(self):
-        super().__init__('real_rutina_navegacion')
+        super().__init__('rutina_navegacion')
 
         # ---------------------------------------------------------------------
         # Declaración de parámetros 
@@ -24,7 +24,7 @@ class RealRutinaNavegacion(Node):
         self.declare_parameter('velocidad_avance', 0.20)      # Velocidad lineal habitual (m/s)
         self.declare_parameter('velocidad_correccion', 0.065)  # Velocidad reducida al corregir ángulos grandes (m/s)
 
-        # Parámetros de corrección suave de rumbo PID (LiDAR + IMU)
+        # Parámetros de corrección suave de rumbo PID 
         self.declare_parameter('kp_rumbo', 80.0)              # Ganancia proporcional (grados por metro de error) kp=55
         self.declare_parameter('ki_rumbo', 20.0)              # Ganancia integral para vencer offset IMU y fricción ki=20
         self.declare_parameter('kd_rumbo', 5.0)              # Ganancia derivativa (grados por m/s de variación de error) kd=15
@@ -101,8 +101,6 @@ class RealRutinaNavegacion(Node):
 
         # ---------------------------------------------------------------------
         # Variables de estado y temporizadores
-        # Si usar_bomba=True inicia en modo calibración/cebado de bomba (5s);
-        # si usar_bomba=False inicia directo en AVANZANDO.
         # ---------------------------------------------------------------------
         self.estado_actual = 'CAL_EXTENDIENDO_BRAZO' if self.usar_bomba else 'AVANZANDO'
         self.calibracion_bomba_completada = not self.usar_bomba
@@ -117,7 +115,7 @@ class RealRutinaNavegacion(Node):
         self.stm32_brazo_retraido = False
         self.brazo_retraido_confirmado = not self.usar_bomba
 
-        # Métricas acumuladas para el reporte final de la rutina
+        # Métricas acumuladas para el reporte final 
         self.inicio_rutina_ts = None
         self.tiempo_rutina_total = 0.0
         self.distancia_recorrida = 0.0
@@ -126,7 +124,7 @@ class RealRutinaNavegacion(Node):
         self.motivo_fin_rutina = ""
         self.ciclos_cierre = 0
 
-        # Variables de guiado lateral y rumbo IMU (PID + adaptación de velocidad)
+        # Variables de guiado lateral y rumbo IMU 
         self.distancia_tronco_actual = None
         self.ultimo_tronco_guia_ts = None
         self.error_previo = None
@@ -157,9 +155,9 @@ class RealRutinaNavegacion(Node):
         self.control_timer = self.create_timer(self.dt, self.control_loop)
 
         self.get_logger().info(
-            f"real_rutina_navegacion iniciado | Meta: {self.meta_arboles} árboles | "
+            f"rutina_navegacion iniciado | Meta: {self.meta_arboles} árboles | "
             f"Modo BARRIDO: avance con brazo extendido por {self.tiempo_barrido_brazo:.1f}s | "
-            f"Recorrido brazo: {self.desplazamiento_brazo_mm:.0f}mm (confirmación por STM32: 4=ext, 3=ret)"
+            f"Recorrido brazo: {self.desplazamiento_brazo_mm:.0f}mm"
         )
 
     # =========================================================================
@@ -167,22 +165,20 @@ class RealRutinaNavegacion(Node):
     # =========================================================================
     def estado_brazo_callback(self, msg: Int32):
         """
-        Recibe los avisos de fin de movimiento del brazo desde la STM32:
-        - 4 (STM32_BRAZO_EXTENDIDO): El stepper terminó de extenderse 
-        - 3 (STM32_BRAZO_RETRAIDO):  El stepper terminó de retraerse
+        Recibe los avisos de fin de movimiento del brazo desde la STM32
         """
         codigo = int(msg.data)
         if codigo == STM32_BRAZO_EXTENDIDO:
             self.stm32_brazo_extendido = True
             self.get_logger().info(
-                "[STM32 -> Navegación] Código 4 recibido: Brazo EXTENDIDO."
+                "[STM32 -> Navegación] Código 4 recibido: Brazo EXTENDIDO"
             )
         elif codigo == STM32_BRAZO_RETRAIDO:
             self.stm32_brazo_retraido = True
             self.brazo_extendido = False
             self.brazo_retraido_confirmado = True
             self.get_logger().info(
-                "[STM32 -> Navegación] Código 3 recibido: Brazo RETRAÍDO."
+                "[STM32 -> Navegación] Código 3 recibido: Brazo RETRAÍDO"
             )
     def tree_callback(self, msg: PoseArray):
         """Recibe las detecciones de troncos en la ventana lateral"""
@@ -237,9 +233,7 @@ class RealRutinaNavegacion(Node):
     # =========================================================================
     def comandar_brazo(self, accion: str):
         """
-        Envía el comando de brazo hacia la stm32 a través de /brazo_mm:
-        - 'EXTENDER': envía +desplazamiento_brazo_mm
-        - 'RETRAER':  envía -desplazamiento_brazo_mm (garantizando apagar la bomba antes)
+        Envía el comando de brazo hacia la stm32 a través de /brazo_mm
         """
         msg_brazo = Float32()
         if accion == 'EXTENDER':
@@ -266,35 +260,34 @@ class RealRutinaNavegacion(Node):
 
     def comandar_bomba(self, encender: bool):
         """
-        Envía orden a la bomba (/bomba -> START_BOMBA=7 / STOP_BOMBA=8 en STM32).
-        Solo permite activar la bomba si `usar_bomba=True` y la STM32 ya confirmó que el brazo
-        está totalmente extendido (`self.stm32_brazo_extendido == True`, código 4).
+        Envía orden a la bomba 
+        Solo permite activar la bomba si usar_bomba=True y la STM32 confirmó que el brazo
+        está totalmente extendido 
         """
         if encender:
             if not self.usar_bomba:
                 return
             if not (self.brazo_extendido and self.stm32_brazo_extendido):
                 self.get_logger().warn(
-                    "[BOMBA] Bloqueo de seguridad: no se puede activar la bomba si el brazo no está completamente extendido (código 4)."
+                    "[BOMBA] Bloqueo de seguridad: no se puede activar la bomba si el brazo no está extendido"
                 )
                 return
             self.bomba_activa = True
             msg_bomba = Bool()
             msg_bomba.data = True
             self.bomba_pub.publish(msg_bomba)
-            self.get_logger().info("[BOMBA] Bomba ACTIVADA (START_Bomba).")
+            self.get_logger().info("[BOMBA] Bomba ACTIVADA (START_Bomba)")
         else:
             if self.bomba_activa or self.usar_bomba:
                 self.bomba_activa = False
                 msg_bomba = Bool()
                 msg_bomba.data = False
                 self.bomba_pub.publish(msg_bomba)
-                self.get_logger().info("[BOMBA] Bomba DETENIDA (STOP_Bomba).")
+                self.get_logger().info("[BOMBA] Bomba DETENIDA (STOP_Bomba)")
 
     def comandar_stop_mov(self):
         """
-        Envía la orden explícita STOP_Mov (Orden 11) a la STM32 a través de /navegacion/stop_mov
-        y fija /cmd_vel en 0.0 m/s para detener las ruedas inmediatamente sin apagar el stepper.
+        Envía la orden STOP_Mov a la STM32 a través de /navegacion/stop_mov
         """
         msg_stop_mov = Bool()
         msg_stop_mov.data = True
@@ -307,7 +300,7 @@ class RealRutinaNavegacion(Node):
 
     def detener_todo_emergencia(self):
         """
-        Envía STOP_All, apaga la bomba y fija velocidad 0.0 m/s
+        Envía STOP_All, apaga la bomba y fija velocidad 0.0
         """
         self.bomba_activa = False
         msg_bomba = Bool()
@@ -342,7 +335,7 @@ class RealRutinaNavegacion(Node):
     def _finalizar_rutina_con_reporte(self, motivo: str):
         """
         Detiene el robot, imprime el reporte completo en consola
-        y activa la secuencia de cierre limpio del nodo.
+        y activa la secuencia de cierre del nodo
         """
         self.estado_actual = 'FINALIZADO'
         self.motivo_fin_rutina = motivo
@@ -370,16 +363,13 @@ class RealRutinaNavegacion(Node):
 
     def _actualizar_y_publicar_rumbo(self, now: float, permitir_correccion_lateral: bool):
         """
-        Calcula y publica el rumbo objetivo hacia la STM32 por /navegacion/corregir_grados:
-        - Si `permitir_correccion_lateral` es True y hay un tronco guía reciente (< 0.5 s),
-          aplica control PID (Proporcional + Integral + Derivativo) + ángulo mínimo efectivo
-          (`min_grados_rumbo`) para vencer la fricción de las 4 ruedas y amortiguar sobrepasos.
-        - Evalúa la magnitud del ángulo a corregir (`angulo_correccion`): si supera
-          `umbral_angulo_lento` (12° por defecto), activa `self.en_correccion_lenta = True`
-          para bajar la velocidad lineal a `velocidad_correccion` (0.05 m/s) hasta que el
-          ángulo se reduzca por debajo de `umbral_angulo_reanudar` (6° por defecto).
-        - Cuando el error entra en la banda muerta (< 3 cm) o no hay tronco guía, mantiene
-          el rumbo base acumulado (`self.rumbo_integral`).
+        Calcula y publica el rumbo objetivo hacia la STM32:
+        - Si permitir_correccion_lateral es True y hay un tronco guía aplica PID
+        - Evalúa el ángulo a corregir, si supera
+          umbral_angulo_lento, baja la velocidad hasta que el
+          ángulo se reduzca por debajo de umbral_angulo_reanudar
+        - Cuando el error entra en la dead band o no hay tronco guía, mantiene
+          el rumbo base acumulado
         """
         tronco_guia_vigente = (
             permitir_correccion_lateral
@@ -390,7 +380,7 @@ class RealRutinaNavegacion(Node):
 
         angulo_correccion = 0.0
 
-        # Si tenemos un tronco guia vigente, aplica corrección PID (Proporcional + Integral + Derivativa)
+        # Si tenemos un tronco guia vigente, aplica corrección PID
         if tronco_guia_vigente:
             error = self.distancia_tronco_actual - self.distancia_meta
 
@@ -408,19 +398,16 @@ class RealRutinaNavegacion(Node):
                 rumbo_objetivo = self.rumbo_integral
                 angulo_correccion = abs(rumbo_objetivo - self.rumbo_suavizado)
             else:
-                # 1. Término Integral (acotado al 60% del rumbo máximo)
                 self.rumbo_integral += error * self.ki_rumbo * self.dt
                 self.rumbo_integral = max(
                     -0.6 * self.max_grados_rumbo,
                     min(0.6 * self.max_grados_rumbo, self.rumbo_integral),
                 )
 
-                # 2. Término Proporcional con ángulo mínimo efectivo para mover las 4 ruedas
                 termino_p = error * self.kp_rumbo
                 if abs(error) >= 0.04 and abs(termino_p) < self.min_grados_rumbo:
                     termino_p = math.copysign(self.min_grados_rumbo, error)
 
-                # 3. Término Derivativo (acotado a +-12° para amortiguar sin amplificar ruido del LiDAR)
                 termino_d = max(
                     -12.0,
                     min(12.0, self.kd_rumbo * self.derivada_error_filtrada),
@@ -505,7 +492,6 @@ class RealRutinaNavegacion(Node):
     def control_loop(self):
         now = time.monotonic()
 
-        # Si la rutina ya terminó, mantener todo apagado con STOP_All y cerrar el nodo
         if self.estado_actual == 'FINALIZADO':
             self.detener_todo_emergencia()
             self.ciclos_cierre += 1
@@ -514,7 +500,6 @@ class RealRutinaNavegacion(Node):
                 raise SystemExit(0)
             return
 
-        # Verificación de Watchdogs de Sensores. Revisa si pasó mucho tiempo desde la ultima recepcion de datos de sensores
         operando_brazo_detenido = self.estado_actual in (
             'CAL_EXTENDIENDO_BRAZO',
             'CAL_BOMBA_ACTIVA',
@@ -525,7 +510,7 @@ class RealRutinaNavegacion(Node):
         lidar_ok = (self.ultimo_lidar_ts is not None and (now - self.ultimo_lidar_ts) <= self.lidar_timeout)
         tfmini_ok = ((not self.usar_tfmini) or (self.ultimo_tfmini_ts is not None and (now - self.ultimo_tfmini_ts) <= self.tfmini_timeout))
 
-        # Si algun sensor no está funcionando mientras el robot se desplaza, freno de emergencia.
+        # Si algun sensor no está funcionando mientras el robot se desplaza, freno de emergencia
         # Si ya está detenido accionando el brazo, NO enviamos STOP_All 
         # para no interrumpir el recorrido del stepper
         if (not lidar_ok or not tfmini_ok) and not operando_brazo_detenido:
@@ -587,7 +572,7 @@ class RealRutinaNavegacion(Node):
         msg_vel = Twist()
 
         # ---------------------------------------------------------------------
-        # Máquina de Estados de Calibración de Bomba, Navegación y Barrido
+        # Máquina de Estados
         # ---------------------------------------------------------------------
         if self.estado_actual == 'CAL_EXTENDIENDO_BRAZO':
             msg_vel.linear.x = 0.0
@@ -598,7 +583,6 @@ class RealRutinaNavegacion(Node):
                 self.orden_extender_enviada = True
                 self.get_logger().info(
                     f"[CALIBRACIÓN BOMBA] Extendiendo brazo +{self.desplazamiento_brazo_mm:.0f}mm "
-                    "al encender el robot (esperando código 4 de STM32)..."
                 )
 
             if self.orden_extender_enviada and self.stm32_brazo_extendido:
@@ -607,7 +591,7 @@ class RealRutinaNavegacion(Node):
                 self.tiempo_inicio_estado = now
                 self.get_logger().info(
                     f"[CALIBRACIÓN BOMBA] Brazo extendido confirmado (código 4). "
-                    f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s para llenar la manguera..."
+                    f"Activando bomba por {self.tiempo_calibracion_bomba:.1f}s "
                 )
 
         elif self.estado_actual == 'CAL_BOMBA_ACTIVA':
@@ -638,7 +622,7 @@ class RealRutinaNavegacion(Node):
                 self.tiempo_inicio_estado = now
                 self.tiempo_ultimo_arbol = now
                 self.get_logger().info(
-                    "[CALIBRACIÓN BOMBA] Brazo retraído confirmado (código 3). "
+                    "[CALIBRACIÓN BOMBA] Brazo retraído confirmado"
                     "Calibración de bomba finalizada. Iniciando rutina de búsqueda de árboles..."
                 )
 
@@ -654,7 +638,6 @@ class RealRutinaNavegacion(Node):
                 self.velocidad_correccion if self.en_correccion_lenta else self.velocidad_avance
             )
 
-            # Criterio de parada por timeout de 20 segundos sin detectar árboles
             if tiempo_sin_ver_arbol >= self.timeout_sin_arbol:
                 self.get_logger().error(
                     f"TIMEOUT: {tiempo_sin_ver_arbol:.1f}s sin detectar ningún árbol. "
@@ -715,7 +698,7 @@ class RealRutinaNavegacion(Node):
                 )
 
         elif self.estado_actual == 'BARRIENDO_BRAZO':
-            # El robot avanza en línea recta con el brazo extendido (y la bomba activa si usar_bomba=True) durante `tiempo_barrido_brazo` (2.5 s)
+            # El robot avanza en línea recta con el brazo extendido durante tiempo_barrido_brazo
             # y luego detiene la bomba, envía STOP_Mov y pasa a retraer el brazo
             if tiempo_transcurrido < self.tiempo_barrido_brazo:
                 msg_vel.linear.x = self.velocidad_avance
@@ -739,7 +722,7 @@ class RealRutinaNavegacion(Node):
                 return
 
         elif self.estado_actual == 'RETRAYENDO_BRAZO':
-            # Ruedas detenidas mientras el brazo se retrae; espera el mensaje código 3 de la STM32
+            # Ruedas detenidas mientras el brazo se retrae
             msg_vel.linear.x = 0.0
 
             # Enviar la orden de retraer tras 0.10 s de haber detenido las ruedas del barrido

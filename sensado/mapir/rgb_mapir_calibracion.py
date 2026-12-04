@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""
-Nodo de calibración con Panel QR MAPIR y detección directa de maleza verde
-para la cámara MAPIR Survey 2 Visible RGB (`rgb_mapir_calibracion`).
-
-Características de sincronización con la bomba (`bomba_funcional`):
-- Si `esperar_habilitacion_rutina=True` (cuando `usar_bomba=True` en la rutina completa),
-  permanece en silencio (sin abrir ventana GUI ni imprimir logs de calibración ni procesar frames)
-  mientras la bomba extiende el brazo, ceba 5 s y retrae el brazo.
-- Recién cuando `bomba_rutina_navegacion` confirma que el brazo ya está retraído (código 3 de STM32)
-  y publica `/mapir/habilitar_calibracion = True`, este nodo abre la GUI y comienza la calibración
-  con el panel QR MAPIR.
-- Si se ejecuta de forma independiente (`ros2 run sensado rgb_mapir_calibracion`),
-  `esperar_habilitacion_rutina` es `False` por defecto, por lo que abre la GUI inmediatamente.
-"""
-
 import json
 import os
 import shutil
@@ -32,7 +17,7 @@ from cv_bridge import CvBridge
 import cv2
 import numpy as np
 
-from sensado.integracion_mapir_bomba.web_gui_mapir import WebGuiMapirServer
+from sensado.mapir.web_gui_mapir import WebGuiMapirServer
 
 def _resolver_carpeta_parametros_mapir(ruta_modulo: str = None) -> str:
     ruta_actual = os.path.dirname(os.path.realpath(ruta_modulo or __file__))
@@ -40,8 +25,8 @@ def _resolver_carpeta_parametros_mapir(ruta_modulo: str = None) -> str:
         if marcador in ruta_actual:
             ws_root = ruta_actual.split(marcador, 1)[0]
             for rel in (
-                os.path.join('sensado', 'integracion_mapir_bomba'),
-                os.path.join('src', 'sensado', 'sensado', 'integracion_mapir_bomba'),
+                os.path.join('sensado', 'mapir'),
+                os.path.join('src', 'sensado', 'sensado', 'mapir'),
             ):
                 cand = os.path.join(ws_root, rel)
                 if os.path.isdir(cand):
@@ -57,7 +42,7 @@ RGB_CALIB_FILE_PATH = os.path.join(
 def detectar_panel_mapir_rgb(bgr: np.ndarray, vista_gui: np.ndarray = None):
     """
     Detecta el panel de calibración MAPIR mediante su código QR y mide los 3 parches
-    de reflectancia (`87%R`, `51%R`, `23%R`) en color BGR y en intensidad gris.
+    de reflectancia 
     """
     alto, ancho = bgr.shape[:2]
     gris = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
@@ -156,18 +141,15 @@ class RgbMapirCalibracion(Node):
         super().__init__('rgb_mapir_calibracion')
 
         # ---------------------------------------------------------------------
-        # Parámetros simples (misma filosofía directa que procesamiento_nir.py)
+        # Parámetros 
         # ---------------------------------------------------------------------
-        # Si la rutina completa está corriendo con bomba, aunque el launch antiguo no haya pasado
-        # esperar_habilitacion_rutina:=true, por defecto iniciamos esperando la señal de la rutina
-        # (/mapir/habilitar_calibracion) si usar_bomba está activo.
         self.declare_parameter('requiere_calibracion_panel', True)
         self.declare_parameter('esperar_habilitacion_rutina', True)
-        self.declare_parameter('umbral_verde', 22)           # Único umbral directo de verdor (2*G - R - B)
-        self.declare_parameter('factor_luz_pct', 25)         # % del contraste del panel (I_87 - I_23)
+        self.declare_parameter('umbral_verde', 22)    
+        self.declare_parameter('factor_luz_pct', 25) # % del contraste del panel 
         self.declare_parameter('frames_panel_requeridos', 6)
 
-        # Región de Interés (ROI) física centrada
+        # Región de Interés 
         self.declare_parameter('roi_ancho_cm', 18.0)
         self.declare_parameter('roi_alto_cm', 16.0)
         self.declare_parameter('roi_offset', 0.30)
@@ -184,9 +166,8 @@ class RgbMapirCalibracion(Node):
         self.declare_parameter('ventana_frames', 8)
         self.declare_parameter('frames_confirmacion', 5)
 
-        # Visualización GUI ('web' = streaming MJPEG en navegador, 'opencv' = ventana X11)
+        # Visualización Web GUI 
         self.declare_parameter('gui', True)
-        self.declare_parameter('modo_gui', 'web')
         self.declare_parameter('web_port', 8080)
         self.declare_parameter('log_calibracion', True)
 
@@ -216,28 +197,11 @@ class RgbMapirCalibracion(Node):
             1, min(self.ventana_frames, int(self.get_parameter('frames_confirmacion').value))
         )
 
-        tiene_display = bool(os.environ.get('DISPLAY'))
-        solicita_ventana = bool(self.get_parameter('gui').value)
-        modo_gui = str(self.get_parameter('modo_gui').value).strip().lower()
         self.web_port = int(self.get_parameter('web_port').value)
-
-        self.mostrar_ventana = False
-        self.usar_web_gui = False
+        self.usar_web_gui = bool(self.get_parameter('gui').value)
         self.web_server = None
-        if solicita_ventana and modo_gui not in ('ninguno', 'none', 'off', 'false'):
-            if modo_gui == 'web':
-                self.usar_web_gui = True
-            else:
-                self.mostrar_ventana = tiene_display
-                if not tiene_display:
-                    self.get_logger().warn(
-                        "Se solicitó gui=True (modo_gui=opencv) pero no hay DISPLAY activo en la sesión SSH.\n"
-                        "  -> Para ver la ventana GUI desde tu PC, entra por SSH con: ssh -YC usuario@ip_rpi"
-                    )
 
         self.log_calibracion = bool(self.get_parameter('log_calibracion').value)
-        self.trackbars_creados = False
-        self.nombre_win = "Deteccion RGB MAPIR (Panel QR + Umbral Verde Directo)"
         self._lock_web = threading.Lock()
         self._acciones_web = deque()
         self._ultimo_maleza = False
@@ -247,9 +211,7 @@ class RgbMapirCalibracion(Node):
         self._ultima_dist_lateral = None
         self._reporte_final = ""
 
-        # Estado de calibración:
-        # Si esperar_habilitacion_rutina=True, NO se habilita ni abre la GUI hasta que la rutina
-        # termine toda la calibración de la bomba (extender -> 5s -> retraer) y envíe True.
+        # Estado de calibración
         self.calibrado = not self.requiere_calibracion_panel
         self.calibracion_habilitada = not self.esperar_habilitacion_rutina
         self.gain_b = 1.0
@@ -291,22 +253,11 @@ class RgbMapirCalibracion(Node):
         self.create_timer(0.20, self._publicar_estado_calibracion)
 
         if self.usar_web_gui:
-            self.sub_markers = self.create_subscription(
-                MarkerArray, '/tree_markers', self._markers_callback, qos_imagen
-            )
-            self.sub_dist_lat = self.create_subscription(
-                Float32, '/lidar/distancia_tronco_lateral', self._dist_lateral_callback, 10
-            )
-            self.sub_reporte = self.create_subscription(
-                String, '/rutina/reporte_final', self._reporte_final_callback, 10
-            )
-            # [EXPERIMENTAL] Valores del PID de rumbo (último dato) y ajuste kp/ki/kd desde la web
-            self.sub_lookahead = self.create_subscription(
-                Float32, '/lidar/lookahead_actual', self._lookahead_actual_callback, 10
-            )
-            self.sub_pid_debug = self.create_subscription(
-                String, '/navegacion/pid_debug', self._pid_debug_callback, 10
-            )
+            self.sub_markers = self.create_subscription(MarkerArray, '/tree_markers', self._markers_callback, qos_imagen)
+            self.sub_dist_lat = self.create_subscription(Float32, '/lidar/distancia_tronco_lateral', self._dist_lateral_callback, 10)
+            self.sub_reporte = self.create_subscription(String, '/rutina/reporte_final', self._reporte_final_callback, 10)
+            self.sub_lookahead = self.create_subscription(Float32, '/lidar/lookahead_actual', self._lookahead_actual_callback, 10)
+            self.sub_pid_debug = self.create_subscription(String, '/navegacion/pid_debug', self._pid_debug_callback, 10)
             self.pub_pid_ganancias = self.create_publisher(String, '/navegacion/pid_ganancias', 10)
             self.create_timer(0.10, self._publicar_pid_ganancias_pendientes)
             self.web_server = WebGuiMapirServer(
@@ -320,13 +271,10 @@ class RgbMapirCalibracion(Node):
                 set_pid_cb=self._recibir_pid_ganancias_web,
             )
             url_web = self.web_server.iniciar()
-            self.get_logger().info(f"[RGB MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
+            self.get_logger().info(f"[MAPIR Web GUI] Streaming MJPEG activo en {url_web}")
 
         if not self.esperar_habilitacion_rutina:
-            modo_str = (
-                f"WEB ({self.web_port})" if self.usar_web_gui
-                else ("OPENCV" if self.mostrar_ventana else "DESACTIVADA")
-            )
+            modo_str = f"WEB ({self.web_port})" if self.usar_web_gui else "DESACTIVADA"
             self.get_logger().info(
                 f"rgb_mapir_calibracion iniciado | "
                 f"Calibración con panel QR: {'ACTIVA (esperando panel)' if not self.calibrado else 'OMITIDA'} | "
@@ -337,9 +285,8 @@ class RgbMapirCalibracion(Node):
 
     def _habilitar_cal_callback(self, msg: Bool):
         """
-        Recibe la orden de `bomba_rutina_navegacion` indicando que la bomba ya terminó
-        toda su calibración (brazo extendido -> bomba 5s -> brazo retraído código 3)
-        y recién ahora debe iniciarse la calibración de la cámara RGB MAPIR.
+        Recibe la orden de bomba_rutina_navegacion indicando que la bomba ya terminó
+        su calibración. Debe iniciarse la calibración de la cámara MAPIR
         """
         nuevo = bool(msg.data)
         if nuevo and not self.calibracion_habilitada:
@@ -365,7 +312,7 @@ class RgbMapirCalibracion(Node):
         self.pub_calibrado.publish(msg)
 
     def _cargar_calibracion_json(self, silencioso: bool = False):
-        """Carga automáticamente al iniciar los últimos parámetros guardados en RGB_CALIB_FILE_PATH."""
+        """Carga automáticamente al iniciar los últimos parámetros guardados"""
         if not os.path.isfile(RGB_CALIB_FILE_PATH):
             return
         try:
@@ -468,22 +415,6 @@ class RgbMapirCalibracion(Node):
         except Exception as e:
             self.get_logger().error(f"Error guardando parámetros en {RGB_CALIB_FILE_PATH}: {e}")
 
-    def _inicializar_trackbars(self):
-        if self.trackbars_creados:
-            return
-        cv2.namedWindow(self.nombre_win, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(self.nombre_win, 360, 260)
-
-        cv2.createTrackbar("Umbral Verde", self.nombre_win, self.umbral_verde, 150, lambda _x: None)
-        cv2.createTrackbar("Factor Panel %", self.nombre_win, self.factor_luz_pct, 100, lambda _x: None)
-        cv2.createTrackbar("ROI Ancho cm", self.nombre_win, int(round(self.roi_ancho_cm)), 45, lambda _x: None)
-        cv2.createTrackbar("ROI Alto cm", self.nombre_win, int(round(self.roi_alto_cm)), 45, lambda _x: None)
-        cv2.createTrackbar(
-            "Min Maleza mm", self.nombre_win, int(round(self.min_ancho_cm * 10.0)), 100, lambda _x: None
-        )
-        cv2.createTrackbar("Area Min px", self.nombre_win, self.area_min_px, 4000, lambda _x: None)
-        self.trackbars_creados = True
-
     def _aplicar_calibracion_panel_rgb(self, med: dict, origen: str):
         self.ultimo_i23 = med['i23']
         self.ultimo_i51 = med['i51']
@@ -500,9 +431,6 @@ class RgbMapirCalibracion(Node):
         factor = float(self.factor_luz_pct) / 100.0
         self.umbral_verde = int(round(np.clip(rango_luz * factor, 10.0, 120.0)))
         self.calibrado = True
-
-        if self.mostrar_ventana and self.trackbars_creados:
-            cv2.setTrackbarPos("Umbral Verde", self.nombre_win, self.umbral_verde)
 
         msg_lock = Bool()
         msg_lock.data = True
@@ -572,7 +500,7 @@ class RgbMapirCalibracion(Node):
             }
             markers_json.append(item)
 
-        # [EXPERIMENTAL] NaN (sin tronco guía) no es JSON válido para el navegador -> null
+        # NaN (sin tronco guía) no es JSON válido para el navegador -> null
         if dist_lat is not None and not np.isfinite(dist_lat):
             dist_lat = None
 
@@ -592,7 +520,7 @@ class RgbMapirCalibracion(Node):
         }
 
     def _pid_debug_callback(self, msg: String):
-        """[EXPERIMENTAL] Guarda el último dato del PID de rumbo publicado por la rutina."""
+        """Guarda el último dato del PID de rumbo publicado por la rutina"""
         try:
             datos = json.loads(msg.data)
         except Exception:
@@ -606,7 +534,7 @@ class RgbMapirCalibracion(Node):
 
     @staticmethod
     def _extraer_pid_ganancias(data: dict) -> dict:
-        """Extrae kp, ki, kd y lookahead aceptando alias (_rumbo / _max)."""
+        """Extrae kp, ki, kd y lookahead"""
         if not isinstance(data, dict):
             return {}
         aliases = (
@@ -629,7 +557,7 @@ class RgbMapirCalibracion(Node):
         return limpio
 
     def _recibir_pid_ganancias_web(self, data: dict):
-        """[EXPERIMENTAL] Guarda las ganancias pedidas desde la web (las publica el timer del nodo)."""
+        """Guarda las ganancias pedidas desde la web"""
         if not isinstance(data, dict):
             return
         if data.get('reset'):
@@ -835,8 +763,7 @@ class RgbMapirCalibracion(Node):
                 self.pub_lock_exp.publish(msg_lock)
                 self._publicar_estado_calibracion()
                 self.get_logger().info(
-                    "[CALIBRACIÓN RGB MAPIR] Re-calibración activada. Apunte el panel QR MAPIR a la cámara..."
-                )
+                    "[CALIBRACIÓN RGB MAPIR] Re-calibración activada. Apunte el panel QR MAPIR a la cámara...")
 
     def image_callback(self, msg: Image):
         self._procesar_acciones_web()
@@ -850,17 +777,6 @@ class RgbMapirCalibracion(Node):
         if alto == 0 or ancho == 0:
             return
 
-        if self.mostrar_ventana:
-            self._inicializar_trackbars()
-            self.umbral_verde = max(1, cv2.getTrackbarPos("Umbral Verde", self.nombre_win))
-            self.factor_luz_pct = max(5, cv2.getTrackbarPos("Factor Panel %", self.nombre_win))
-            self.roi_ancho_cm = float(max(5, cv2.getTrackbarPos("ROI Ancho cm", self.nombre_win)))
-            self.roi_alto_cm = float(max(5, cv2.getTrackbarPos("ROI Alto cm", self.nombre_win)))
-            min_mm_gui = max(10, cv2.getTrackbarPos("Min Maleza mm", self.nombre_win))
-            self.min_ancho_cm = float(min_mm_gui) / 10.0
-            self.min_alto_cm = float(min_mm_gui) / 10.0
-            self.area_min_px = max(50, cv2.getTrackbarPos("Area Min px", self.nombre_win))
-
         vista_debug = cv_image.copy()
         banner_h = max(26, min(64, int(round(alto * 0.13))))
         escala_txt = max(0.34, min(0.70, float(ancho) / 1100.0))
@@ -870,8 +786,7 @@ class RgbMapirCalibracion(Node):
         y_l2 = max(y_l1 + 10, int(round(banner_h * 0.86)))
 
         # =====================================================================
-        # ETAPA 1: Calibración con el Panel de Reflectancia QR MAPIR
-        # (Solo procesa el panel cuando la bomba ya terminó su calibración)
+        # Calibración con el Panel de Reflectancia QR MAPIR
         # =====================================================================
         if not self.calibrado:
             if self.calibracion_habilitada:
@@ -925,7 +840,7 @@ class RgbMapirCalibracion(Node):
             )
 
         # =====================================================================
-        # ETAPA 2: Lógica directa de `procesamiento_nir.py` sobre el Índice Verde
+        # Índice Verde
         # =====================================================================
         escala_res = float(ancho) / 1280.0
         px_por_cm_efectivo = self.px_por_cm * escala_res
@@ -1064,34 +979,6 @@ class RgbMapirCalibracion(Node):
         if self.usar_web_gui and self.web_server is not None:
             self.web_server.actualizar_frame(vista_debug)
 
-        if self.mostrar_ventana:
-            vista_gui = cv2.resize(vista_debug, (320, 180), interpolation=cv2.INTER_LINEAR)
-            cv2.imshow(self.nombre_win, vista_gui)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (10, 13, 141, 32, ord('s'), ord('S'), ord('g'), ord('G')) and self.calibracion_habilitada:
-                ya_estaba_calibrado = self.calibrado
-                self.calibrado = True
-                msg_lock = Bool()
-                msg_lock.data = True
-                self.pub_lock_exp.publish(msg_lock)
-                self._publicar_estado_calibracion()
-                self._guardar_calibracion_json()
-
-                if key in (10, 13, 141) and ya_estaba_calibrado:
-                    msg_ini = Bool()
-                    msg_ini.data = True
-                    self.pub_iniciar.publish(msg_ini)
-            elif key in (ord('r'), ord('R')) and self.calibracion_habilitada:
-                self.calibrado = False
-                self.muestras_panel.clear()
-                msg_lock = Bool()
-                msg_lock.data = False
-                self.pub_lock_exp.publish(msg_lock)
-                self._publicar_estado_calibracion()
-                self.get_logger().info(
-                    "[CALIBRACIÓN RGB MAPIR] Re-calibración activada. Apunte el panel QR MAPIR a la cámara..."
-                )
-
 
     def cerrar(self):
         if self.web_server is not None:
@@ -1108,10 +995,6 @@ def main(args=None):
         pass
     finally:
         nodo.cerrar()
-        try:
-            cv2.destroyAllWindows()
-        except Exception:
-            pass
         nodo.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

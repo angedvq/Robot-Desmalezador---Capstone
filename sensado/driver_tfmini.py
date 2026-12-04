@@ -8,15 +8,11 @@ def parse_tfmini_distance(pkt, ultima_dist_valida=float('inf')):
     dist_cm = pkt[2] | (pkt[3] << 8)
     strength = pkt[4] | (pkt[5] << 8)
 
-    # Saturación o zona ciega (< 10 cm):
-    # - 65534 (-2): saturación de señal reportada por firmware TFmini/TFmini-S
-    # - strength == 65535 o >= 1000 con lectura inválida (0 o >= 65532): lente tapado / muy cerca
-    # - 0 < dist_cm <= 10: objeto pegado al sensor
-    # - Objeto que venía acercándose (< 35 cm) y entró en zona ciega manteniendo eco (strength >= 100)
+    # Saturación o zona ciega
     if (
-        dist_cm == 65534
-        or strength == 65535
-        or (0 < dist_cm <= 10)
+        dist_cm == 65534 # saturación de señal reportada por firmware
+        or strength == 65535 # lente tapado / muy cerca
+        or (0 < dist_cm <= 10) # objeto pegado al sensor
         or ((dist_cm == 0 or dist_cm >= 65532) and strength >= 1000)
         or ((dist_cm == 0 or dist_cm >= 65532) and ultima_dist_valida < 0.35 and strength >= 100)
     ):
@@ -45,20 +41,18 @@ class TFMiniDriver(Node):
 
         self._conectar_serial()
 
-        # Leer y publicar a 20Hz
         self.timer = self.create_timer(0.05, self.read_and_publish)
 
     def _conectar_serial(self):
         try:
             self.ser = serial.Serial(self.port_name, self.baud_rate, timeout=0.0)
             self.rx_buf.clear()
-            self.get_logger().info(f"Conectado exitosamente al TF-Mini en {self.port_name}")
+            self.get_logger().info(f"Conectado exitosamente al TF-Mini")
         except Exception as e:
             self.ser = None
             self.get_logger().error(
                 f"Fallo al abrir TF-Mini en {self.port_name}: {e}",
-                throttle_duration_sec=5.0
-            )
+                throttle_duration_sec=5.0)
 
     def read_and_publish(self):
         if self.ser is None or not self.ser.is_open:

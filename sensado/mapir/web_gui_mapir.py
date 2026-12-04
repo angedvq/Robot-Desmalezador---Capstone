@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""
-Servidor HTTP ligero de streaming MJPEG + controles de calibración para RGB MAPIR.
-Usa únicamente la librería estándar de Python (`http.server`) y OpenCV (`cv2.imencode`).
-"""
-
 import json
 import socket
 import threading
@@ -507,7 +502,7 @@ class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class WebGuiMapirServer:
-    """Servidor HTTP MJPEG + API JSON para calibrar la cámara MAPIR desde un navegador."""
+    """Servidor HTTP MJPEG + API JSON para calibrar la cámara MAPIR desde navegador"""
 
     def __init__(
         self,
@@ -528,7 +523,7 @@ class WebGuiMapirServer:
         self._get_lidar_cb = get_lidar_cb
         self._get_svg_cb = get_svg_cb
         self._get_json_cb = get_json_cb
-        self._set_pid_cb = set_pid_cb  # [EXPERIMENTAL] ajuste kp/ki/kd
+        self._set_pid_cb = set_pid_cb 
         self.jpeg_quality = max(20, min(95, int(jpeg_quality)))
 
         self._cond = threading.Condition()
@@ -645,7 +640,6 @@ class WebGuiMapirServer:
                     parent._action_cb(act)
                     self._enviar_json(200, {"ok": True})
                 elif self.path == "/pid_gains":
-                    # [EXPERIMENTAL] {"kp":..,"ki":..,"kd":..} o {"reset": true}
                     if parent._set_pid_cb is not None:
                         parent._set_pid_cb(data if isinstance(data, dict) else {})
                     self._enviar_json(200, {"ok": parent._set_pid_cb is not None})
